@@ -3,7 +3,7 @@
 // Library storage in IndexedDB.
 //   pieces:  metadata records { id, title, readerId, size, pageCount, lastPage, added, thumb, folderId, order }
 //   files:   the original uploaded blobs, keyed by piece id
-//   folders: { id, name, added }  (one level deep; a piece is in a folder or at the top level)
+//   folders: { id, name, added, parentId }  (folders nest: parentId null = top level; a piece is in a folder or at the top level)
 // Within a folder, `order` gives the play order (0,1,2,...). Everything stays in this browser.
 
 const DB_NAME = 'music-book';
@@ -198,53 +198,76 @@ async function restorePiece(id, folderId) {
   });
 }
 
-// Trashing a folder takes its pieces with it: they keep their folderId (and order) and are flagged
-// trashedWithFolder, so putting the folder back restores everything exactly as it was.
+// Folders nest. The ids of a folder and everything below it (`pick` chooses which subfolders count, e.g. only live ones).
+function subtreeIds(folders, id, pick = () => true) {
+  const ids = new Set([id]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const f of folders) if (!ids.has(f.id) && ids.has(f.parentId) && pick(f)) { ids.add(f.id); grew = true; }
+  }
+  return ids;
+}
+
+// Trashing a folder takes everything inside it along: its pieces and its subfolders (with theirs). They keep their folderId /
+// parentId (and order) and are flagged trashedWithFolder, so putting the folder back restores everything exactly as it was.
 async function trashFolder(id) {
   return tx(['folders', 'pieces'], 'readwrite', async t => {
     const fs = t.objectStore('folders');
     const ps = t.objectStore('pieces');
-    const f = await req(fs.get(id));
+    const allF = await req(fs.getAll());
+    const f = allF.find(x => x.id === id);
     if (!f) return null;
     const now = Date.now();
-    fs.put({ ...f, trashedAt: now, u: now });
+    const ids = subtreeIds(allF, id, x => !x.trashedAt);
+    for (const x of allF) {
+      if (!ids.has(x.id)) continue;
+      fs.put(x.id === id ? { ...x, trashedAt: now, u: now } : { ...x, trashedAt: now, trashedWithFolder: true, u: now });
+    }
     const all = await req(ps.getAll());
     for (const p of all) {
-      if (p.folderId === id && !p.trashedAt) ps.put({ ...p, trashedAt: now, trashedFrom: id, trashedWithFolder: true, u: now });
+      if (ids.has(p.folderId) && !p.trashedAt) ps.put({ ...p, trashedAt: now, trashedFrom: p.folderId, trashedWithFolder: true, u: now });
     }
     return f;
   });
 }
 
+// Put a folder back with everything that went into the trash with it. If the folder it came out of is gone (or in the
+// trash itself), it returns to the top level.
 async function restoreFolder(id) {
   return tx(['folders', 'pieces'], 'readwrite', async t => {
     const fs = t.objectStore('folders');
     const ps = t.objectStore('pieces');
-    const f = await req(fs.get(id));
+    const allF = await req(fs.getAll());
+    const f = allF.find(x => x.id === id);
     if (!f) return null;
-    fs.put({ ...f, trashedAt: null, u: Date.now() });
+    const now = Date.now();
+    const parent = f.parentId ? allF.find(x => x.id === f.parentId) : null;
+    fs.put({ ...f, trashedAt: null, trashedWithFolder: false, parentId: parent && !parent.trashedAt ? f.parentId : null, u: now });
+    const ids = subtreeIds(allF, id, x => x.trashedWithFolder);
+    for (const x of allF) if (x.id !== id && ids.has(x.id)) fs.put({ ...x, trashedAt: null, trashedWithFolder: false, u: now });
     const all = await req(ps.getAll());
     for (const p of all) {
-      if (p.folderId === id && p.trashedWithFolder) ps.put({ ...p, trashedAt: null, trashedFrom: null, trashedWithFolder: false, u: Date.now() });
+      if (ids.has(p.folderId) && p.trashedWithFolder) ps.put({ ...p, trashedAt: null, trashedFrom: null, trashedWithFolder: false, u: now });
     }
     return f;
   });
 }
 
-// Permanently delete a trashed folder and the pieces that went into the trash with it.
+// Permanently delete a trashed folder, the subfolders and the pieces that went into the trash with it.
 async function deleteFolderForever(id) {
   return tx(['folders', 'pieces', 'files', 'layouts', 'annotations'], 'readwrite', async t => {
     const ps = t.objectStore('pieces');
+    const allF = await req(t.objectStore('folders').getAll());
+    const ids = subtreeIds(allF, id, x => x.trashedWithFolder);
     const all = await req(ps.getAll());
-    const victims = all.filter(p => p.folderId === id && p.trashedWithFolder);
+    const victims = all.filter(p => ids.has(p.folderId) && p.trashedWithFolder);
     const gone = new Set(victims.map(p => p.id));
     for (const p of victims) { ps.delete(p.id); await tomb(t, 'p', p.id); }
-    await tomb(t, 'f', id);
     const remaining = all.filter(p => !gone.has(p.id));
     for (const fid of new Set(victims.map(p => p.fileId || p.id))) {
       if (!remaining.some(p => (p.fileId || p.id) === fid)) { t.objectStore('files').delete(fid); t.objectStore('layouts').delete(fid); t.objectStore('annotations').delete(fid); }
     }
-    t.objectStore('folders').delete(id);
+    for (const fid of ids) { t.objectStore('folders').delete(fid); await tomb(t, 'f', fid); }
   });
 }
 
@@ -278,11 +301,12 @@ async function reorderPieces(folderId, orderedIds) {
 
 async function listFolders() {
   const all = await tx(['folders'], 'readonly', t => req(t.objectStore('folders').getAll()));
+  for (const f of all) if (f.parentId === undefined) f.parentId = null;
   return all.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
 }
 
-async function addFolder(name) {
-  const folder = { id: crypto.randomUUID(), name, added: Date.now(), u: Date.now() };
+async function addFolder(name, parentId = null) {
+  const folder = { id: crypto.randomUUID(), name, parentId, added: Date.now(), u: Date.now() };
   await tx(['folders'], 'readwrite', t => { t.objectStore('folders').put(folder); });
   return folder;
 }
@@ -298,13 +322,32 @@ async function updateFolder(id, patch) {
   });
 }
 
-// Deleting a folder never deletes music: its pieces move to the top level.
+// Move a folder (with everything in it) into another folder, or to the top level with null. A folder can't go into itself
+// or into one of its own subfolders: that returns null and changes nothing.
+async function setFolderParent(id, parentId) {
+  return tx(['folders'], 'readwrite', async t => {
+    const store = t.objectStore('folders');
+    const all = await req(store.getAll());
+    const cur = all.find(f => f.id === id);
+    if (!cur) return null;
+    if (parentId && subtreeIds(all, id).has(parentId)) return null;
+    const next = { ...cur, parentId, u: Date.now() };
+    store.put(next);
+    return next;
+  });
+}
+
+// Deleting a folder never deletes music: its pieces and subfolders move up to where the folder was.
 async function deleteFolder(id) {
   return tx(['folders', 'pieces', 'layouts'], 'readwrite', async t => {
     const store = t.objectStore('pieces');
+    const fs = t.objectStore('folders');
+    const allF = await req(fs.getAll());
+    const up = (allF.find(f => f.id === id) || {}).parentId ?? null;
     const all = await req(store.getAll());
-    for (const p of all) if (p.folderId === id) store.put({ ...p, folderId: null, u: Date.now() });
-    t.objectStore('folders').delete(id);
+    for (const p of all) if (p.folderId === id) store.put({ ...p, folderId: up, u: Date.now() });
+    for (const f of allF) if (f.parentId === id) fs.put({ ...f, parentId: up, u: Date.now() });
+    fs.delete(id);
     await tomb(t, 'f', id);
   });
 }
@@ -377,11 +420,11 @@ async function requestPersistence() {
 
 Object.assign(MB, {
   listPieces, getPiece, getFile, getLayout, putLayout, getAnnotations, putAnnotations, addPiece, addLink, updatePiece, deletePiece, trashPiece, restorePiece, trashFolder, restoreFolder, deleteFolderForever, setPieceFolder, reorderPieces, loadOrders, getMeta, putMeta, deleteMeta, onChange, notifyChange: notify, syncSnapshot, syncCommit, putFileBlob, setPieceThumb,
-  listFolders, addFolder, updateFolder, deleteFolder, requestPersistence,
+  listFolders, addFolder, updateFolder, deleteFolder, setFolderParent, requestPersistence,
 });
 // every change to the library or the markings is announced (sync listens)
 for (const k of ['addPiece', 'updatePiece', 'deletePiece', 'addLink', 'trashPiece', 'restorePiece', 'trashFolder', 'restoreFolder', 'deleteFolderForever', 'setPieceFolder',
-                 'reorderPieces', 'addFolder', 'updateFolder', 'deleteFolder', 'putAnnotations']) {
+                 'reorderPieces', 'addFolder', 'updateFolder', 'deleteFolder', 'setFolderParent', 'putAnnotations']) {
   const f = MB[k];
   MB[k] = async (...a) => { const r = await f(...a); notify(k); return r; };
 }

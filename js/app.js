@@ -3,7 +3,7 @@
 const {
   listPieces, listFolders, addPiece, addLink, addFolder, updateFolder, deleteFolder, deletePiece, updatePiece,
   trashPiece, restorePiece, trashFolder, restoreFolder, deleteFolderForever,
-  setPieceFolder, reorderPieces, loadOrders, getMeta, putMeta, deleteMeta, requestPersistence,
+  setPieceFolder, setFolderParent, reorderPieces, loadOrders, getMeta, putMeta, deleteMeta, requestPersistence,
   readerForFile, supportedExtensions, supportedNames,
   Viewer, MidiInput, Bindings, loadSettings, saveSettings, SettingsUI,
 } = MB;
@@ -92,7 +92,7 @@ bindings.setHandler('prevPiece', () => { if (viewer.isOpen) viewer.prevPiece(); 
 function goUp() {
   if (viewer.isOpen) { viewer.handleEscape(); return; }
   if (inTrash) { inTrash = false; currentFolderId = null; render(); window.scrollTo(0, 0); return; }
-  if (currentFolderId !== null) { currentFolderId = null; render(); window.scrollTo(0, 0); }
+  if (currentFolderId !== null) { currentFolderId = currentFolder()?.parentId ?? null; render(); window.scrollTo(0, 0); }
 }
 
 window.addEventListener('keydown', e => {
@@ -134,7 +134,8 @@ $('#settings-btn').addEventListener('click', () => settingsUI.open());
 // ---------- library state ----------
 let pieces = [];                // live pieces only
 let trashed = [];               // every piece in the trash (alone or with its folder), newest first
-let trashedFolders = [];        // folders in the trash, newest first
+let trashedFolders = [];        // folders in the trash that were deleted themselves (not along with a parent folder), newest first
+let trashedSubfolders = [];     // folders that went into the trash with a parent folder (shown under it)
 let folders = [];               // live folders only
 const expandedTrash = new Set();   // trashed-folder ids shown expanded
 let inTrash = false;
@@ -151,6 +152,31 @@ const folderPieces = fid => {
 };
 const looseTop = () => pieces.filter(p => p.folderId === null).sort(byTitle);
 const currentFolder = () => folders.find(f => f.id === currentFolderId) || null;
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+const subfolders = pid => folders.filter(f => (f.parentId ?? null) === pid).sort(byName);
+// a folder's ancestors, top first, ending with the folder itself
+function folderPath(id) {
+  const out = [];
+  for (let f = folders.find(x => x.id === id); f && out.length < 100; f = f.parentId ? folders.find(x => x.id === f.parentId) : null) out.unshift(f);
+  return out;
+}
+const folderIdsUnder = id => { const ids = new Set([id]); for (let grew = true; grew;) { grew = false; for (const f of folders) if (!ids.has(f.id) && ids.has(f.parentId)) { ids.add(f.id); grew = true; } } return ids; };
+const piecesUnder = id => { const ids = folderIdsUnder(id); return pieces.filter(p => ids.has(p.folderId)); };
+// Another device (or a sync) can leave a folder pointing at a parent that is gone, or two folders inside each other:
+// show those at the top level rather than losing them.
+function repairFolderTree(list) {
+  const byId = new Map(list.map(f => [f.id, f]));
+  for (const f of list) {
+    if (f.parentId && !byId.has(f.parentId)) f.parentId = null;
+  }
+  for (const f of list) {
+    const seen = new Set([f.id]);
+    for (let g = f; g.parentId; g = byId.get(g.parentId)) {
+      if (seen.has(g.parentId)) { f.parentId = null; break; }
+      seen.add(g.parentId);
+    }
+  }
+}
 
 async function refreshLibrary() {
   const [all, allFolders, ord] = await Promise.all([listPieces(), listFolders(), loadOrders().catch(() => orders)]);
@@ -158,7 +184,9 @@ async function refreshLibrary() {
   pieces = all.filter(p => !p.trashedAt);
   trashed = all.filter(p => p.trashedAt).sort((x, y) => y.trashedAt - x.trashedAt);
   folders = allFolders.filter(f => !f.trashedAt);
-  trashedFolders = allFolders.filter(f => f.trashedAt).sort((x, y) => y.trashedAt - x.trashedAt);
+  repairFolderTree(folders);
+  trashedFolders = allFolders.filter(f => f.trashedAt && !f.trashedWithFolder).sort((x, y) => y.trashedAt - x.trashedAt);
+  trashedSubfolders = allFolders.filter(f => f.trashedAt && f.trashedWithFolder);
   if (currentFolderId && !currentFolder()) currentFolderId = null;
   render();
 }
@@ -167,6 +195,23 @@ async function refreshLibrary() {
 const trashLoose = () => trashed.filter(p => !p.trashedWithFolder);
 const trashItemCount = () => trashLoose().length + trashedFolders.length;
 
+// "Music Library / Folder / Subfolder": every part but the last goes back to that level (and takes a dropped piece)
+function renderCrumb(folder) {
+  const box = $('#crumb-folder');
+  box.replaceChildren();
+  if (inTrash) { box.textContent = ' / Trash'; return; }
+  const path = folder ? folderPath(folder.id) : [];
+  path.forEach((f, i) => {
+    box.append(' / ');
+    if (i === path.length - 1) { box.append(f.name); return; }
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'crumb'; b.textContent = f.name;
+    b.addEventListener('click', () => { currentFolderId = f.id; render(); window.scrollTo(0, 0); });
+    crumbDrop(b, f.id);
+    box.append(b);
+  });
+}
+
 function render() {
   thumbURLs.forEach(URL.revokeObjectURL);
   thumbURLs = [];
@@ -174,9 +219,9 @@ function render() {
   list.replaceChildren();
 
   const folder = inTrash ? null : currentFolder();
-  $('#crumb-folder').textContent = inTrash ? ' / Trash' : (folder ? ' / ' + folder.name : '');
+  renderCrumb(folder);
   $('#folder-actions').hidden = !folder;
-  $('#new-folder-btn').hidden = !!folder || inTrash;
+  $('#new-folder-btn').hidden = inTrash;
   $('#upload-btn').hidden = $('#upload-folder-btn').hidden = inTrash;
   $('#empty-trash-btn').hidden = !(inTrash && trashItemCount());
   $('#trash-btn').classList.toggle('active', inTrash);
@@ -197,27 +242,26 @@ function render() {
     ].sort((a, b) => b.at - a.at);
     for (const e of entries) {
       if (e.f) {
-        list.append(trashFolderRow(e.f));
-        if (expandedTrash.has(e.f.id)) {
-          for (const p of trashed.filter(x => x.trashedWithFolder && x.folderId === e.f.id)
-            .sort((x, y) => ((x.order ?? 1e9) - (y.order ?? 1e9)))) list.append(trashRow(p, true));
-        }
+        appendTrashFolder(e.f, 0);
       } else list.append(trashRow(e.p, false));
     }
     return;
   }
 
-  grid.hidden = !!folder;
-  list.hidden = !folder;
   if (folder) {
-    const items = folderPieces(folder.id);
+    const items = folderPieces(folder.id), subs = subfolders(folder.id);
+    grid.hidden = !subs.length;                                  // subfolders as cards above the pieces
+    list.hidden = false;
     empty.hidden = true;
-    emptyFolder.hidden = items.length > 0;
+    emptyFolder.hidden = items.length > 0 || subs.length > 0;
+    for (const f of subs) grid.append(folderCard(f));
     items.forEach((p, i) => list.append(row(p, i, items)));
   } else {
+    grid.hidden = false;
+    list.hidden = true;
     emptyFolder.hidden = true;
     empty.hidden = pieces.length > 0 || folders.length > 0;
-    for (const f of folders) grid.append(folderCard(f));
+    for (const f of subfolders(null)) grid.append(folderCard(f));
     for (const p of looseTop()) grid.append(card(p));
   }
 }
@@ -255,7 +299,7 @@ function metaText(p) {
 
 // ----- top-level cards -----
 function folderCard(f) {
-  const n = pieces.filter(p => p.folderId === f.id).length;
+  const n = piecesUnder(f.id).length, nf = subfolders(f.id).length;
   const li = document.createElement('li');
   li.className = 'card folder';
   li.tabIndex = 0;
@@ -269,15 +313,17 @@ function folderCard(f) {
   title.textContent = f.name;
   const meta = document.createElement('div');
   meta.className = 'card-meta';
-  meta.textContent = `${n} piece${n === 1 ? '' : 's'}`;
+  meta.textContent = `${n} piece${n === 1 ? '' : 's'}` + (nf ? ` · ${nf} folder${nf === 1 ? '' : 's'}` : '');
 
   const actions = document.createElement('div');
   actions.className = 'card-actions';
   const rename = button('Rename folder', '✎');
+  const move = button('Move folder…', '', circleIcon('arrow'));
   const del = button('Delete folder', '🗑');
   rename.addEventListener('click', e => { e.stopPropagation(); renameFolder(f); });
+  move.addEventListener('click', e => { e.stopPropagation(); moveFolder(f); });
   del.addEventListener('click', e => { e.stopPropagation(); removeFolder(f); });
-  actions.append(rename, del);
+  actions.append(rename, move, del);
 
   li.append(thumb, title, meta, actions);
   const openIt = () => { currentFolderId = f.id; render(); window.scrollTo(0, 0); };
@@ -566,9 +612,10 @@ function trashButton(label, cls) {
 }
 
 // A piece in the trash. `sub` = it went into the trash together with its folder (shown under that folder).
-function trashRow(p, sub) {
+function trashRow(p, sub, depth = 1) {
   const li = document.createElement('li');
   li.className = 'row-item trash-row' + (sub ? ' trash-sub' : '');
+  if (sub && depth > 1) li.style.marginLeft = `${34 * depth}px`;
   li.tabIndex = 0;
 
   const th = document.createElement('div');
@@ -611,11 +658,26 @@ function trashRow(p, sub) {
   return li;
 }
 
-// A deleted folder: click to show/hide the pieces that went with it.
-function trashFolderRow(f) {
-  const kids = trashed.filter(p => p.trashedWithFolder && p.folderId === f.id);
+// What went into the trash with a folder: its subfolders (and theirs) and all the pieces in them.
+const trashedUnder = id => {
+  const ids = new Set([id]);
+  for (let grew = true; grew;) { grew = false; for (const f of trashedSubfolders) if (!ids.has(f.id) && ids.has(f.parentId)) { ids.add(f.id); grew = true; } }
+  return { ids, pieces: trashed.filter(p => p.trashedWithFolder && ids.has(p.folderId)) };
+};
+function appendTrashFolder(f, depth) {
+  list.append(trashFolderRow(f, depth));
+  if (!expandedTrash.has(f.id)) return;
+  for (const sf of trashedSubfolders.filter(x => x.parentId === f.id).sort(byName)) appendTrashFolder(sf, depth + 1);
+  for (const p of trashed.filter(x => x.trashedWithFolder && x.folderId === f.id).sort((x, y) => ((x.order ?? 1e9) - (y.order ?? 1e9)))) list.append(trashRow(p, true, depth + 1));
+}
+
+// A deleted folder: click to show/hide what went with it. depth > 0: a subfolder that went with its parent (restored with the parent).
+function trashFolderRow(f, depth = 0) {
+  const { ids, pieces: kids } = trashedUnder(f.id);
+  const nsub = ids.size - 1;
   const li = document.createElement('li');
-  li.className = 'row-item trash-row trash-folder';
+  li.className = 'row-item trash-row trash-folder' + (depth ? ' trash-sub' : '');
+  if (depth > 1) li.style.marginLeft = `${34 * depth}px`;
   li.tabIndex = 0;
 
   const th = document.createElement('div');
@@ -628,21 +690,24 @@ function trashFolderRow(f) {
   title.textContent = (expandedTrash.has(f.id) ? '▾ ' : '▸ ') + f.name;
   const meta = document.createElement('div');
   meta.className = 'row-meta';
-  meta.textContent = `folder · ${kids.length} piece${kids.length === 1 ? '' : 's'} · deleted ${shortDate(f.trashedAt)}`;
+  meta.textContent = `folder · ${kids.length} piece${kids.length === 1 ? '' : 's'}` + (nsub ? ` · ${nsub} subfolder${nsub === 1 ? '' : 's'}` : '') + (depth ? '' : ` · deleted ${shortDate(f.trashedAt)}`);
   text.append(title, meta);
 
   const actions = document.createElement('div');
   actions.className = 'row-actions';
-  const back = trashButton('↩ Put back');
-  const forever = trashButton('Delete permanently', 'danger');
-  back.title = 'Restore the folder with everything in it';
-  back.addEventListener('click', async e => { e.stopPropagation(); await restoreFolder(f.id); refreshLibrary(); });
-  forever.addEventListener('click', async e => {
-    e.stopPropagation();
-    const what = kids.length ? `the folder “${f.name}” and its ${kids.length} piece${kids.length === 1 ? '' : 's'}` : `the folder “${f.name}”`;
-    if (await askYes(`Permanently delete ${what}? This can't be undone.`, 'Delete permanently')) { await deleteFolderForever(f.id); refreshLibrary(); }
-  });
-  actions.append(back, forever);
+  if (!depth) {
+    const back = trashButton('↩ Put back');
+    const forever = trashButton('Delete permanently', 'danger');
+    const par = f.parentId && folders.find(x => x.id === f.parentId);
+    back.title = `Restore the folder with everything in it${par ? ' to “' + par.name + '”' : ' to the top level'}`;
+    back.addEventListener('click', async e => { e.stopPropagation(); await restoreFolder(f.id); refreshLibrary(); });
+    forever.addEventListener('click', async e => {
+      e.stopPropagation();
+      const what = (kids.length || nsub) ? `the folder “${f.name}”${nsub ? ', its ' + nsub + ' subfolder' + (nsub === 1 ? '' : 's') + ' ' : ' '}and ${nsub ? 'the ' : 'its '}${kids.length} piece${kids.length === 1 ? '' : 's'}` : `the folder “${f.name}”`;
+      if (await askYes(`Permanently delete ${what}? This can't be undone.`, 'Delete permanently')) { await deleteFolderForever(f.id); refreshLibrary(); }
+    });
+    actions.append(back, forever);
+  }
 
   li.append(th, text, actions);
   const toggle = () => { expandedTrash.has(f.id) ? expandedTrash.delete(f.id) : expandedTrash.add(f.id); render(); };
@@ -682,26 +747,23 @@ trashBtn.addEventListener('drop', e => {
   if (p) removePiece(p);
 });
 
-// mode 'move': relocate this piece. mode 'copy': add a second placement that shares the same file.
-function movePiece(p, mode = 'move') {
-  const copying = mode === 'copy';
-  const restoring = mode === 'restore';
+// The folder picker (used for pieces and for folders): the library, then every folder as an indented tree.
+// currentId: where the thing is now (that choice is greyed out; undefined = none). exclude: folders that can't be chosen.
+function chooseFolder({ title, currentId, exclude = new Set(), onPick }) {
   const dlg = $('#move-dialog');
-  dlg.querySelector('h2').textContent = copying ? 'Copy to…' : restoring ? 'Move out of the trash to…' : 'Move to…';
+  dlg.querySelector('h2').textContent = title;
   const box = dlg.querySelector('.move-list');
   box.replaceChildren();
-  const place = (folderId) => copying ? addLink(p.id, folderId) : restoring ? restorePiece(p.id, folderId) : setPieceFolder(p.id, folderId);
-  const targets = [{ id: null, name: 'Library (top level)' }, ...folders.map(f => ({ id: f.id, name: '📁 ' + f.name }))];
+  const targets = [{ id: null, name: 'Library (top level)', depth: 0 }];
+  const walk = (pid, depth) => { for (const f of subfolders(pid)) { if (exclude.has(f.id)) continue; targets.push({ id: f.id, name: '📁 ' + f.name, depth }); walk(f.id, depth + 1); } };
+  walk(null, 1);
   for (const t of targets) {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = t.name;
-    if (!copying && !restoring && t.id === p.folderId) { b.classList.add('current'); b.disabled = true; }
-    b.addEventListener('click', async () => {
-      dlg.close();
-      await place(t.id);
-      refreshLibrary();
-    });
+    if (t.depth > 1) b.style.paddingLeft = `${12 + (t.depth - 1) * 18}px`;
+    if (currentId !== undefined && t.id === currentId) { b.classList.add('current'); b.disabled = true; }
+    b.addEventListener('click', async () => { dlg.close(); await onPick(t.id); refreshLibrary(); });
     box.append(b);
   }
   const nb = document.createElement('button');
@@ -712,11 +774,31 @@ function movePiece(p, mode = 'move') {
     if (!name || !name.trim()) return;
     dlg.close();
     const f = await addFolder(name.trim());
-    await place(f.id);
+    await onPick(f.id);
     refreshLibrary();
   });
   box.append(nb);
   dlg.showModal();
+}
+
+// mode 'move': relocate this piece. mode 'copy': add a second placement that shares the same file.
+function movePiece(p, mode = 'move') {
+  const copying = mode === 'copy';
+  const restoring = mode === 'restore';
+  chooseFolder({
+    title: copying ? 'Copy to…' : restoring ? 'Move out of the trash to…' : 'Move to…',
+    currentId: !copying && !restoring ? p.folderId : undefined,
+    onPick: id => copying ? addLink(p.id, id) : restoring ? restorePiece(p.id, id) : setPieceFolder(p.id, id),
+  });
+}
+// Move a folder, with everything in it, into another folder (never into itself or one of its own subfolders).
+function moveFolder(f) {
+  chooseFolder({
+    title: `Move “${f.name}” to…`,
+    currentId: f.parentId ?? null,
+    exclude: folderIdsUnder(f.id),
+    onPick: id => setFolderParent(f.id, id),
+  });
 }
 $('#move-dialog .move-cancel').addEventListener('click', () => $('#move-dialog').close());
 
@@ -724,7 +806,7 @@ $('#move-dialog .move-cancel').addEventListener('click', () => $('#move-dialog')
 $('#new-folder-btn').addEventListener('click', async () => {
   const name = await askText('New folder name', '');
   if (!name || !name.trim()) return;
-  await addFolder(name.trim());
+  await addFolder(name.trim(), inTrash ? null : currentFolderId);       // inside a folder: a subfolder of it
   refreshLibrary();
 });
 
@@ -734,9 +816,10 @@ async function renameFolder(f) {
 }
 
 async function removeFolder(f) {
-  const n = pieces.filter(p => p.folderId === f.id).length;
+  const n = piecesUnder(f.id).length;
+  const inside = currentFolderId && folderIdsUnder(f.id).has(currentFolderId);
   await trashFolder(f.id);
-  if (currentFolderId === f.id) currentFolderId = null;
+  if (inside) currentFolderId = f.parentId ?? null;
   setStatus(`Folder “${f.name}” (${n} piece${n === 1 ? '' : 's'}) moved to the trash.`);
   clearStatusSoon(3000);
   refreshLibrary();
@@ -744,20 +827,25 @@ async function removeFolder(f) {
 
 $('#folder-rename').addEventListener('click', () => { const f = currentFolder(); if (f) renameFolder(f); });
 $('#folder-delete').addEventListener('click', () => { const f = currentFolder(); if (f) removeFolder(f); });
+$('#folder-move').addEventListener('click', () => { const f = currentFolder(); if (f) moveFolder(f); });
 
-// crumb: back to top level (also a drop target to take a piece out of its folder)
+// crumb: back to the top level (also a drop target to take a piece out of its folder). The folder crumbs work the same way.
+function crumbDrop(el, folderId) {
+  const ok = () => { const p = dragId && pieces.find(x => x.id === dragId); return !!p && (p.folderId ?? null) !== folderId; };
+  el.addEventListener('dragover', e => { if (ok()) { e.preventDefault(); el.classList.add('drop-target'); } });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-target'));
+  el.addEventListener('drop', async e => {
+    el.classList.remove('drop-target');
+    if (!ok()) return;
+    e.preventDefault();
+    const id = dragId; dragId = null;
+    await setPieceFolder(id, folderId);
+    refreshLibrary();
+  });
+}
 const crumb = $('#crumb-root');
 crumb.addEventListener('click', () => { currentFolderId = null; inTrash = false; render(); });
-crumb.addEventListener('dragover', e => { if (dragId && currentFolderId) { e.preventDefault(); crumb.classList.add('drop-target'); } });
-crumb.addEventListener('dragleave', () => crumb.classList.remove('drop-target'));
-crumb.addEventListener('drop', async e => {
-  crumb.classList.remove('drop-target');
-  if (!dragId) return;
-  e.preventDefault();
-  const id = dragId; dragId = null;
-  await setPieceFolder(id, null);
-  refreshLibrary();
-});
+crumbDrop(crumb, null);
 
 // ----- opening -----
 async function openPiece(p, siblingsOverride, resume = false) {
@@ -789,20 +877,23 @@ $('#upload-folder-btn').addEventListener('click', async () => {
   try { await importFromDirectory(dir); } catch (e) { console.error(e); setStatus('Could not read that folder.'); clearStatusSoon(4000); }
 });
 
+// A dropped or picked folder becomes a tree of groups: { name, files, children } (subfolders become subfolders).
 async function importFromDirectory(dir) {
-  const exts = supportedExtensions(), direct = [], nested = [];
-  const walk = async (h, depth) => {
-    for await (const [name, e] of h.entries()) {
-      if (name.startsWith('.')) continue;
-      if (e.kind === 'directory') { await walk(e, depth + 1); continue; }
-      if (!exts.some(x => name.toLowerCase().endsWith(x))) continue;      // only PDFs / images are ever read
+  const exts = supportedExtensions();
+  const walk = async (h, name, depth) => {
+    const g = { name, files: [], children: [] };
+    for await (const [n, e] of h.entries()) {
+      if (n.startsWith('.')) continue;
+      if (e.kind === 'directory') { if (depth < 20) g.children.push(await walk(e, n, depth + 1)); continue; }
+      if (!exts.some(x => n.toLowerCase().endsWith(x))) continue;      // only PDFs / images are ever read
       const f = await e.getFile();
-      if (readerForFile(f)) (depth === 0 ? direct : nested).push(f);
+      if (readerForFile(f)) g.files.push(f);
     }
+    g.files.sort(naturalName);
+    g.children.sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true, sensitivity: 'base' }));
+    return g;
   };
-  await walk(dir, 0);
-  if (currentFolderId && !inTrash) return importMixed([...direct, ...nested].sort(naturalName), []);   // inside a folder: add here
-  return importMixed([], [{ name: dir.name, files: direct.sort(naturalName), skippedSubfolders: nested.length }]);
+  return importMixed([], [await walk(dir, dir.name, 0)]);          // inside a folder, it becomes a subfolder of it
 }
 $('#empty-upload').addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => { importFiles([...fileInput.files]); fileInput.value = ''; });
@@ -826,20 +917,22 @@ window.addEventListener('drop', async e => {
 
   const looseFiles = [];
   const groups = [];
-  const skippedSub = { n: 0 };
   for (const entry of entries) {
     if (entry.isFile) { looseFiles.push(await entryFile(entry)); continue; }
-    const kids = await readAllEntries(entry.createReader());
-    const files = [];
-    for (const k of kids) {
-      if (k.isFile) files.push(await entryFile(k));
-      else skippedSub.n++;
-    }
-    groups.push({ name: entry.name, files, skippedSubfolders: skippedSub.n });
-    skippedSub.n = 0;
+    groups.push(await entryTree(entry, 0));
   }
   await importMixed(looseFiles, groups);
 });
+
+async function entryTree(entry, depth) {
+  const g = { name: entry.name, files: [], children: [] };
+  for (const k of await readAllEntries(entry.createReader())) {
+    if (k.name.startsWith('.')) continue;
+    if (k.isFile) g.files.push(await entryFile(k));
+    else if (depth < 20) g.children.push(await entryTree(k, depth + 1));
+  }
+  return g;
+}
 
 function entryFile(entry) { return new Promise((res, rej) => entry.file(res, rej)); }
 function readAllEntries(reader) {
@@ -851,27 +944,26 @@ function readAllEntries(reader) {
   });
 }
 
-// <input webkitdirectory>: files carry webkitRelativePath = "Folder/file.pdf" (deeper = subfolder)
+// <input webkitdirectory>: files carry webkitRelativePath = "Folder/Sub/file.pdf" (each directory becomes a folder)
 function importFromPicker(files) {
-  if (currentFolderId && !inTrash) {                         // inside a folder: add the PDFs to this folder (folders are one level deep)
-    return importMixed(files.filter(f => readerForFile(f)).sort(naturalName), []);
-  }
-  const groups = new Map();
+  const roots = new Map();
+  const node = (map, name) => { if (!map.has(name)) map.set(name, { name, files: [], children: new Map() }); return map.get(name); };
   for (const f of files) {
     const parts = (f.webkitRelativePath || f.name).split('/');
-    const root = parts.length > 1 ? parts[0] : 'New folder';
-    if (!groups.has(root)) groups.set(root, { name: root, files: [], skippedSubfolders: 0 });
-    const g = groups.get(root);
-    if (parts.length <= 2) g.files.push(f);
-    else if (readerForFile(f)) g.skippedSubfolders++;       // supported file inside a subfolder
+    if (parts.some(x => x.startsWith('.'))) continue;
+    const dirs = parts.length > 1 ? parts.slice(0, -1) : ['New folder'];
+    let m = roots, n;
+    for (const d of dirs) { n = node(m, d); m = n.children; }
+    n.files.push(f);
   }
-  return importMixed([], [...groups.values()]);
+  const toGroup = n => ({ name: n.name, files: n.files, children: [...n.children.values()].map(toGroup) });
+  return importMixed([], [...roots.values()].map(toGroup));
 }
 
 const naturalName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
 
-function uniqueFolderName(name) {
-  const taken = new Set(folders.map(f => f.name.toLowerCase()));
+function uniqueFolderName(name, parentId = null) {          // unique among the folders next to it
+  const taken = new Set(folders.filter(f => (f.parentId ?? null) === parentId).map(f => f.name.toLowerCase()));
   if (!taken.has(name.toLowerCase())) return name;
   for (let n = 2; ; n++) if (!taken.has(`${name} (${n})`.toLowerCase())) return `${name} (${n})`;
 }
@@ -960,17 +1052,23 @@ async function importMixed(looseFiles, groups) {
   const stats = { added: 0, linked: 0, moved: 0, removed: 0, skipped: 0 };
   let madeFolders = 0;
 
-  // 1. plan the jobs: loose files go into the open folder, each dropped folder becomes a new one
+  // 1. plan the jobs: loose files go into the open folder; each dropped folder becomes a new folder there (its subfolders become subfolders)
   const jobs = [];
-  if (looseFiles.length) jobs.push({ name: null, files: looseFiles });
-  for (const g of groups) {
+  if (looseFiles.length) jobs.push({ name: null, files: looseFiles, kids: [] });
+  const addGroup = (g, parent) => {                         // true if this folder, or anything below it, has music
     const usable = g.files.filter(f => readerForFile(f)).sort(naturalName);
     const ignored = g.files.length - usable.length;
-    if (!usable.length) { problems.push(`${g.name}: no supported files (${supportedNames()})`); continue; }
+    const job = { name: g.name, files: usable, parent, kids: [] };
+    const at = jobs.length;
+    jobs.push(job);
+    let any = usable.length > 0;
     if (ignored) problems.push(`${g.name}: ${ignored} unsupported file${ignored === 1 ? '' : 's'} skipped`);
-    if (g.skippedSubfolders) problems.push(`${g.name}: files inside subfolders were not imported`);
-    jobs.push({ name: g.name, files: usable });
-  }
+    for (const c of g.children || []) if (addGroup(c, job)) any = true;
+    if (!any) { jobs.length = at; return false; }           // nothing to import below here: no empty folder
+    if (parent) parent.kids.push(job);
+    return true;
+  };
+  for (const g of groups) if (!addGroup(g, null)) problems.push(`${g.name}: no supported files (${supportedNames()})`);
 
   // 2. hash everything and look for duplicates (of the library, and within this import)
   const hashes = new Map();
@@ -1013,20 +1111,25 @@ async function importMixed(looseFiles, groups) {
     }
   }
 
-  // 3. import, in file-name order within each job
+  // 3. import, in file-name order within each job (a folder before the folders inside it)
   const created = new Map();          // hash -> piece created in this import (for links between jobs)
+  const liveOf = j => j.files.filter(f => acts.get(f)?.kind !== 'skip');
+  const needed = new Set();           // jobs that get a folder: it has music to add, or something below it does
+  for (const j of [...jobs].reverse()) if (j.name === null ? liveOf(j).length : (liveOf(j).length || j.kids.some(k => needed.has(k)))) needed.add(j);
   for (const j of jobs) {
-    const live = j.files.filter(f => acts.get(f)?.kind !== 'skip');
+    const live = liveOf(j);
     stats.skipped += j.files.length - live.length;
-    if (!live.length) continue;                             // nothing to put there: no empty folder
+    if (!needed.has(j)) continue;
     let folderId = currentFolderId;
     if (j.name !== null) {
+      const parentId = j.parent ? j.parent.folderId : currentFolderId;
       await refreshFolders();
-      const folder = await addFolder(uniqueFolderName(j.name));
+      const folder = await addFolder(uniqueFolderName(j.name, parentId), parentId);
       folders.push(folder);
-      folderId = folder.id;
+      j.folderId = folderId = folder.id;
       madeFolders++;
     }
+    if (!live.length) continue;
     const r = await importBatch(live, folderId, j.name, hashes, acts, created);
     for (const k of ['added', 'linked', 'moved', 'removed', 'skipped']) stats[k] += r[k];
     problems.push(...r.problems);
@@ -1045,7 +1148,7 @@ async function importMixed(looseFiles, groups) {
   else { setStatus(text); clearStatusSoon(4000); }
 }
 
-async function refreshFolders() { folders = (await listFolders()).filter(f => !f.trashedAt); }
+async function refreshFolders() { folders = (await listFolders()).filter(f => !f.trashedAt); repairFolderTree(folders); }
 
 // New music goes into whatever folder is open (at the end of its order).
 function importFiles(files) {

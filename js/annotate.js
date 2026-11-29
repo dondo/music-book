@@ -8,7 +8,7 @@
 // Items (all have id and p = page number):
 //   { t:'fing',  x, y, s, d }              fingering text s, centred at x,y; d = staff spacing it was sized from
 //   { t:'hl',    x0, y0, x1, y1, c, gid }  translucent highlight rectangle (one per page it crosses; gid ties them)
-//   { t:'note',  x, y, d }                 filled notehead, centred at x,y
+//   { t:'note',  x, y, d, a? }             filled notehead, centred at x,y; a = 's' | 'f' | 'n' draws a sharp, flat or natural sign instead
 //   { t:'erase', pts:[[x,y]...], r }       eraser stroke: white discs of radius r; the staff lines are redrawn over them
 //
 // The Move tool can drag, nudge and delete every kind of item. Moving an erase stroke moves the patch (not the music under it); deleting it brings the erased music back.
@@ -17,11 +17,14 @@
 // so erasing a note under a highlight leaves the highlight intact.
 
 const COLORS = [['Yellow', '#ffe14d'], ['Green', '#7be08a'], ['Pink', '#ff8fc2'], ['Blue', '#7cc4ff'], ['Orange', '#ffb259']];
-const ERASER = [{ label: 'S', r: 0.45, title: 'Small: fits between two staff lines' }, { label: 'M', r: 0.8, title: 'Medium' }, { label: 'L', r: 1.4, title: 'Large' }];
 const TOOL_KEYS = { f: 'fing', h: 'hl', n: 'note', e: 'erase', m: 'move' };
 const FING_COLOR = '#1d4ed8';
 const FING_SIZE = 1.8;                      // font size, in staff spaces
-const NOTE = { rx: 0.62, ry: 0.46, rot: -0.38 };   // notehead half-axes in staff spaces, tilt in radians
+const NOTE = { rx: 0.62, ry: 0.46, rot: -0.38, grow: 1 };   // notehead half-axes in staff spaces, tilt in radians; grow = extra page units on each radius (2 more across)
+const ACC = { s: '\u266F', f: '\u266D', n: '\u266E' };    // accidental signs
+const ACC_TITLES = { o: 'Note', s: 'Sharp', f: 'Flat', n: 'Natural' };
+const noteRx = d => NOTE.rx * d + NOTE.grow, noteRy = d => NOTE.ry * d + NOTE.grow;
+const eraserR = d => (noteRx(d) + noteRy(d)) / 2;           // the eraser is one size: the same as the note dot
 const uid = () => crypto.randomUUID();
 
 // ---------- staff helpers ----------
@@ -125,8 +128,13 @@ function draw(ctx, geom, items, layout, base) {
     const Y = y => b.top + (y - b.y0) * S;
     ctx.fillStyle = '#000';
     for (const it of mine) if (it.t === 'note') {
+      if (it.a && ACC[it.a]) {
+        ctx.save(); ctx.font = `${2.9 * it.d * S}px "Times New Roman", Times, serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(ACC[it.a], X(it.x), Y(it.y)); ctx.restore();
+        continue;
+      }
       ctx.save(); ctx.translate(X(it.x), Y(it.y)); ctx.rotate(NOTE.rot);
-      ctx.beginPath(); ctx.ellipse(0, 0, NOTE.rx * it.d * S, NOTE.ry * it.d * S, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(0, 0, noteRx(it.d) * S, noteRy(it.d) * S, 0, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
@@ -194,11 +202,22 @@ const ICONS = {
   expand: ICON('<path d="M8.5 5.5v13l8-6.5z" fill="currentColor" stroke-width="1.2"/>'),      /* a plain triangle: points right to expand, flips to point left to collapse */
   left: ICON('<path d="M15 5 8 12l7 7"/>'), right: ICON('<path d="m9 5 7 7-7 7"/>'), up: ICON('<path d="m5 15 7-7 7 7"/>'), down: ICON('<path d="m5 9 7 7 7-7"/>'),
 };
-const DOTS = [3, 5.2, 8].map(r => ICON(`<circle cx="12" cy="12" r="${r}" fill="currentColor" stroke="none"/>`));   // eraser sizes
+const ACC_BTN = { o: ICON('<ellipse cx="12" cy="12" rx="5.6" ry="4.2" transform="rotate(-22 12 12)" fill="currentColor" stroke="none"/>'), s: `<span class="acc-g">${ACC.s}</span>`, f: `<span class="acc-g">${ACC.f}</span>`, n: `<span class="acc-g">${ACC.n}</span>` };   // note tool: notehead or accidental
 // Where the bar is docked: a screen with a thick bar on the docked edge.
-const DOCKS = ['bottom', 'left', 'top', 'right'];
-const DOCK_BAR = { bottom: 'x="6" y="15" width="12" height="3.2"', top: 'x="6" y="5.8" width="12" height="3.2"', left: 'x="5.8" y="6.5" width="3.2" height="11"', right: 'x="15" y="6.5" width="3.2" height="11"' };
-const DOCK_NAMES = { bottom: 'Bottom edge', left: 'Left edge', top: 'Top edge', right: 'Right edge' };
+// Edges keep their own orientation (top and bottom horizontal, left and right vertical). A corner can be either: 'top-left' is
+// horizontal, 'top-left-v' vertical.
+const DOCKS = ['top-left', 'top', 'top-right', 'left', 'right', 'bottom-left', 'bottom', 'bottom-right', 'top-left-v', 'top-right-v', 'bottom-left-v', 'bottom-right-v'];
+const DOCK_GRID = [['top-left', 'top', 'top-right'], ['left', 'center', 'right'], ['bottom-left', 'bottom', 'bottom-right']];     // the position menu is laid out like the screen
+const dockPos = d => d.replace(/-v$/, '');
+const isVert = d => d === 'left' || d === 'right' || d.endsWith('-v');
+const isCorner = d => d.includes('-');
+const dockAt = (pos, vertical) => (isCorner(pos) && vertical ? pos + '-v' : pos);       // the dock for a menu position, keeping the current orientation at a corner
+const DOCK_BAR = { bottom: 'x="6" y="15" width="12" height="3.2"', top: 'x="6" y="5.8" width="12" height="3.2"', left: 'x="5.8" y="6.5" width="3.2" height="11"', right: 'x="15" y="6.5" width="3.2" height="11"',
+  'top-left': 'x="5.8" y="5.8" width="7" height="3.2"', 'top-right': 'x="11.2" y="5.8" width="7" height="3.2"', 'bottom-left': 'x="5.8" y="15" width="7" height="3.2"', 'bottom-right': 'x="11.2" y="15" width="7" height="3.2"',
+  'top-left-v': 'x="5.8" y="5.8" width="3.2" height="7"', 'top-right-v': 'x="15" y="5.8" width="3.2" height="7"', 'bottom-left-v': 'x="5.8" y="11" width="3.2" height="7"', 'bottom-right-v': 'x="15" y="11" width="3.2" height="7"' };
+const DOCK_NAMES = { bottom: 'Bottom edge', left: 'Left edge', top: 'Top edge', right: 'Right edge', 'top-left': 'Top left corner', 'top-right': 'Top right corner', 'bottom-left': 'Bottom left corner', 'bottom-right': 'Bottom right corner',
+  'top-left-v': 'Top left corner, vertical', 'top-right-v': 'Top right corner, vertical', 'bottom-left-v': 'Bottom left corner, vertical', 'bottom-right-v': 'Bottom right corner, vertical' };
+const ROTATE_ICON = ICON('<path d="M20 11a8 8 0 0 0-14.5-3.5L4 9M4 4v5h5M4 13a8 8 0 0 0 14.5 3.5L20 15M20 20v-5h-5"/>');
 const LBL = t => `<span class="lbl">${t}</span>`;
 const dockIcon = (d) => ICON(`<rect x="3" y="3.5" width="18" height="17" rx="2.5"/><rect ${DOCK_BAR[d]} rx="1" fill="currentColor" stroke="none"/>`);
 
@@ -208,12 +227,12 @@ class Annotator {
     this.on = false;
     this.tool = 'fing';
     this.color = COLORS[0][1];
-    this.size = 1;
+    this.acc = 'o';                                        // note tool: 'o' notehead, or s / f / n
     try {                                                  // the toolbar re-opens just as it was left: tool, colour, eraser size
       const s = JSON.parse(localStorage.getItem('mb-ann-state') || '{}');
       if (Object.values(TOOL_KEYS).includes(s.tool)) this.tool = s.tool;
       if (COLORS.some(c => c[1] === s.color)) this.color = s.color;
-      if ([0, 1, 2].includes(s.size)) this.size = s.size;
+      if (['o', 's', 'f', 'n'].includes(s.acc)) this.acc = s.acc;
     } catch {}
     this.anns = null;
     this.st = null;                  // gesture in progress
@@ -238,8 +257,9 @@ class Annotator {
         <button type="button" data-tool="hl" title="(H) Highlight: drag a box (tap a highlight to remove it)" aria-label="Highlight">${ICONS.hl}${LBL('Highlight')}</button>
         <div class="ann-sub ann-colors">${COLORS.map(([n, c]) => `<button type="button" class="sw" data-color="${c}" title="${n}" style="background:${c}"></button>`).join('')}</div>
         <button type="button" data-tool="note" title="(N) Add a note: tap on the staff" aria-label="Note">${ICONS.note}${LBL('Note')}</button>
+        <div class="ann-sub ann-accs">${['o', 's', 'f', 'n'].map(k => `<button type="button" data-acc="${k}" title="${ACC_TITLES[k]}" aria-label="${ACC_TITLES[k]}">${ACC_BTN[k]}</button>`).join('')}</div>
         <button type="button" data-tool="erase" title="(E) Erase: drag over music (staff lines are kept)" aria-label="Erase">${ICONS.erase}${LBL('Erase')}</button>
-        <div class="ann-sub ann-sizes">${ERASER.map((e, i) => `<button type="button" data-size="${i}" title="${e.title}" aria-label="${e.title}">${DOTS[i]}</button>`).join('')}</div>
+        
         <button type="button" data-tool="move" title="(M) Move: drag an annotation, or tap to select it (then arrow keys or the arrows nudge it, Delete removes it)" aria-label="Move">${ICONS.move}${LBL('Move')}</button>
       </div>
       <div class="ann-group ann-nudge" hidden>
@@ -275,7 +295,7 @@ class Annotator {
       else if (b.dataset.nudge) { if (e.detail === 0) this._nudgeBy(b.dataset.nudge, e.shiftKey); }
       else if (b.classList.contains('ann-del')) this._deleteSel();
       else if (b.dataset.color) { this.color = b.dataset.color; this._saveState(); }
-      else if (b.dataset.size) { this.size = +b.dataset.size; this._saveState(); }
+      else if (b.dataset.acc) { this.acc = b.dataset.acc; this._saveState(); }
       else if (b.classList.contains('ann-move')) this._toggleMenu();
       else if (b.classList.contains('ann-pencil-btn')) this._cyclePencil();
       else if (b.classList.contains('ann-close')) this.setOn(false);
@@ -306,7 +326,7 @@ class Annotator {
     this.menu.addEventListener('click', e => {
       const b = e.target.closest('[data-dock]');
       e.stopPropagation();
-      if (b) { this._closeMenu(); this._setDock(b.dataset.dock); }
+      if (b) { this._setDock(b.dataset.dock); this._fillMenu(); }
     });
     try { const m = localStorage.getItem('mb-ann-mode'); this.lastOpen = m === 'icons' ? 'icons' : 'words'; } catch { this.lastOpen = 'words'; }
 
@@ -393,13 +413,16 @@ class Annotator {
     this.v.paint();
   }
 
-  // Dock the toolbar at the bottom, left, top or right edge (remembered between visits).
+  // Dock the toolbar at any edge or corner (remembered between visits).
   _setDock(d) {
     this.dock = d;
     for (const k of DOCKS) this.bar.classList.toggle(k, k === d);
+    this.bar.classList.toggle('vert', isVert(d));                   // laid out as a column (left and right edges, and vertical corners)
+    this.bar.classList.toggle('side-l', isVert(d) && d.includes('left'));
+    this.bar.classList.toggle('side-r', isVert(d) && d.includes('right'));
     const btn = this.bar.querySelector('.ann-move');
     btn.innerHTML = dockIcon(d) + LBL('Toolbar');
-    btn.title = `Toolbar position: now at the ${d}. Click to choose another edge.`;
+    btn.title = `Toolbar position: now at the ${DOCK_NAMES[d].toLowerCase()}. Click to choose another edge or corner.`;
     for (const k of DOCKS) this.v.root.classList.toggle('ann-dock-' + k, k === d);
     try { localStorage.setItem('mb-ann-dock', d); } catch {}
     this.v.onAnnotate?.();
@@ -413,17 +436,17 @@ class Annotator {
     this._refresh();
   }
   _saveState() {
-    try { localStorage.setItem('mb-ann-state', JSON.stringify({ tool: this.tool, color: this.color, size: this.size })); } catch {}
+    try { localStorage.setItem('mb-ann-state', JSON.stringify({ tool: this.tool, color: this.color, acc: this.acc })); } catch {}
     this.v.onAnnotate?.();
   }
 
   // The toolbar's look (tool, colour, eraser size, edge, names or icons), for keeping across reloads where localStorage isn't available.
-  snapshot() { return { tool: this.tool, color: this.color, size: this.size, dock: this.dock, mode: this.lastOpen }; }
+  snapshot() { return { tool: this.tool, color: this.color, acc: this.acc, dock: this.dock, mode: this.lastOpen }; }
   applySnapshot(s) {
     if (!s) return;
     if (Object.values(TOOL_KEYS).includes(s.tool)) this.tool = s.tool;
     if (COLORS.some(c => c[1] === s.color)) this.color = s.color;
-    if ([0, 1, 2].includes(s.size)) this.size = s.size;
+    if (['o', 's', 'f', 'n'].includes(s.acc)) this.acc = s.acc;
     if (s.mode === 'icons' || s.mode === 'words') this.lastOpen = s.mode;
     if (DOCKS.includes(s.dock)) this._setDock(s.dock);
     this._refresh();
@@ -431,17 +454,7 @@ class Annotator {
 
   _toggleMenu() {
     if (!this.menu.hidden) { this._closeMenu(); return; }
-    this.menu.innerHTML = DOCKS.filter(d => d !== this.dock).map(d => `<button type="button" role="menuitem" data-dock="${d}">${dockIcon(d)}<span>${DOCK_NAMES[d]}</span></button>`).join('');
-    this.menu.hidden = false;
-    const rr = this.v.root.getBoundingClientRect(), br = this.bar.querySelector('.ann-move').getBoundingClientRect();
-    const mw = this.menu.offsetWidth, mh = this.menu.offsetHeight, gap = 8;
-    let l = br.left - rr.left + br.width / 2 - mw / 2, t = br.top - rr.top + br.height / 2 - mh / 2;
-    if (this.dock === 'bottom') t = br.top - rr.top - mh - gap;
-    else if (this.dock === 'top') t = br.bottom - rr.top + gap;
-    else if (this.dock === 'left') l = br.right - rr.left + gap;
-    else l = br.left - rr.left - mw - gap;
-    this.menu.style.left = Math.max(4, Math.min(l, rr.width - mw - 4)) + 'px';
-    this.menu.style.top = Math.max(4, Math.min(t, rr.height - mh - 4)) + 'px';
+    this._fillMenu();
     this.bar.querySelector('.ann-move').setAttribute('aria-expanded', 'true');
     this._menuOut = e => {                                  // a click elsewhere only closes the menu (it doesn't also act on the music)
       if (this.menu.contains(e.target) || e.target.closest('.ann-move')) return;
@@ -449,6 +462,29 @@ class Annotator {
       if (!this.bar.contains(e.target)) { e.stopPropagation(); e.preventDefault(); }
     };
     document.addEventListener('pointerdown', this._menuOut, true);
+  }
+  // (Re)build the position picker for the current dock and place it beside the toolbar button; it stays open while the toolbar is moved.
+  _fillMenu() {
+    // Corners keep the toolbar's current orientation (so from a left or right edge they leave it vertical, from the top or bottom
+    // horizontal). At a corner the middle button turns it: vertical <-> horizontal on the same corner.
+    const here = this.dock, vertical = isVert(here);
+    this.menu.innerHTML = DOCK_GRID.flat().map(pos => {
+      if (pos === 'center') {
+        if (!isCorner(here)) return '<span></span>';
+        const to = dockAt(dockPos(here), !vertical), label = vertical ? 'Make it horizontal' : 'Make it vertical';
+        return `<button type="button" role="menuitem" data-dock="${to}" title="${label}" aria-label="${label}">${ROTATE_ICON}</button>`;
+      }
+      const d = dockAt(pos, vertical);
+      return `<button type="button" role="menuitem" data-dock="${d}" title="${DOCK_NAMES[d]}" aria-label="${DOCK_NAMES[d]}"${d === here ? ' disabled' : ''}>${dockIcon(d)}</button>`;
+    }).join('');
+    this.menu.hidden = false;
+    const rr = this.v.root.getBoundingClientRect(), br = this.bar.querySelector('.ann-move').getBoundingClientRect();
+    const mw = this.menu.offsetWidth, mh = this.menu.offsetHeight, gap = 8;
+    let l = br.left - rr.left + br.width / 2 - mw / 2, t = br.top - rr.top + br.height / 2 - mh / 2;
+    if (isVert(this.dock)) l = this.dock.includes('left') ? br.right - rr.left + gap : br.left - rr.left - mw - gap;       // beside a column
+    else t = this.dock.startsWith('bottom') ? br.top - rr.top - mh - gap : br.bottom - rr.top + gap;                   // above or below a row
+    this.menu.style.left = Math.max(4, Math.min(l, rr.width - mw - 4)) + 'px';
+    this.menu.style.top = Math.max(4, Math.min(t, rr.height - mh - 4)) + 'px';
   }
   _closeMenu() {
     if (this.menu.hidden) return;
@@ -475,15 +511,16 @@ class Annotator {
   _refresh() {
     for (const b of this.bar.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === this.tool ? 'true' : 'false');
     for (const b of this.bar.querySelectorAll('[data-color]')) b.setAttribute('aria-pressed', b.dataset.color === this.color ? 'true' : 'false');
-    for (const b of this.bar.querySelectorAll('[data-size]')) b.setAttribute('aria-pressed', +b.dataset.size === this.size ? 'true' : 'false');
+    for (const b of this.bar.querySelectorAll('[data-acc]')) b.setAttribute('aria-pressed', b.dataset.acc === this.acc ? 'true' : 'false');
     this.bar.querySelector('.ann-colors').hidden = this.tool !== 'hl';
-    this.bar.querySelector('.ann-sizes').hidden = this.tool !== 'erase';
+    this.bar.querySelector('.ann-accs').hidden = this.tool !== 'note';
     this.bar.querySelector('.ann-undo').disabled = !this.anns?.undoStack.length;
     this.bar.querySelector('.ann-nudge').hidden = !(this.tool === 'move' && this.sel);
     this.layer.classList.toggle('move', this.tool === 'move');
     this.layer.classList.toggle('selected', !!this.sel);                    // Move cursor: pointing hand, then grab hand once something is selected
     this.layer.classList.toggle('dragging', !!(this.st && this.st.drag));
     this.layer.classList.toggle('fing', this.tool === 'fing');
+    this.layer.classList.toggle('erasing', this.tool === 'erase');
     if (this.tool !== 'move' || !this.sel) this.nudgers.hidden = true;     // the arrows belong to Move with something selected
     if (this.on && this.hint.width) this._clearHint();                     // redraw the Move indicators right away
   }
@@ -576,6 +613,7 @@ class Annotator {
       if (pt) {
         const sn = snapNote(this.layout, pt.p, pt.y);
         const it = { id: uid(), t: 'note', p: pt.p, x: pt.x, y: sn.y, d: sn.d };
+        if (this.acc !== 'o') it.a = this.acc;
         this._place(it, pt.b);
         A.items.push(it); op.add.push(it);
       }
@@ -619,7 +657,7 @@ class Annotator {
   _eraseAt(pt) {
     const st = this.st, A = this.anns;
     const d = dAt(this.layout, pt.p, pt.y);
-    const r = ERASER[this.size].r * d;
+    const r = eraserR(d);
     if (!st.cur || st.cur.p !== pt.p) {
       if (st.cur) st.op.add.push(st.cur);
       st.cur = { id: uid(), t: 'erase', p: pt.p, pts: [], r };
@@ -1062,6 +1100,9 @@ class Annotator {
 
   _showHint(e, pt) {
     this._clearHint();
+    this.layer.classList.toggle('off', !pt);                // off the music (the grey around it) the pointer is the plain arrow
+    // the fingering box replaces the mouse pointer, but only where a box is drawn: off the music (the grey around it) the pointer shows
+    this.layer.classList.toggle('hint-on', (this.tool === 'fing' || this.tool === 'erase') && !!this.on && (!!pt || !!(this.pending && !this.pop.hidden)));
     if (!this.on || !pt || (this.pending && !this.pop.hidden)) return;       // (while a fingering is being typed, its box stays put)
     const lr = this.layer.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, cs = this.v.scale;
     if (this.hint.width !== Math.round(lr.width * dpr) || this.hint.height !== Math.round(lr.height * dpr)) this._sizeHint();   // the screen changed size without a resize event (e.g. the iPad's toolbars): stretched previews would sit off the finger
@@ -1071,14 +1112,19 @@ class Annotator {
     if (this.tool === 'fing') {                            // the pointer is a box the size of one fingering character
       this._drawFingBox(c, pt, X, Y);
     } else if (this.tool === 'erase') {
-      const r = ERASER[this.size].r * dAt(this.layout, pt.p, pt.y) * cs;
+      const r = eraserR(dAt(this.layout, pt.p, pt.y)) * cs;
       c.lineWidth = 1.5; c.strokeStyle = 'rgba(220,40,40,.9)'; c.beginPath(); c.arc(X, Y, r, 0, Math.PI * 2); c.stroke();
     } else if (this.tool === 'note') {
       const sn = snapNote(this.layout, pt.p, pt.y);
       const vr = this.v.view.getBoundingClientRect();
       const gy = vr.top + (pt.cy - 0) + (sn.y - pt.y) * cs - lr.top;
-      c.save(); c.translate(X, gy); c.rotate(NOTE.rot); c.fillStyle = 'rgba(0,0,0,.35)';
-      c.beginPath(); c.ellipse(0, 0, NOTE.rx * sn.d * cs, NOTE.ry * sn.d * cs, 0, 0, Math.PI * 2); c.fill(); c.restore();
+      if (this.acc !== 'o') {
+        c.save(); c.font = `${2.9 * sn.d * cs}px "Times New Roman", Times, serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = 'rgba(0,0,0,.35)';
+        c.fillText(ACC[this.acc], X, gy); c.restore();
+      } else {
+        c.save(); c.translate(X, gy); c.rotate(NOTE.rot); c.fillStyle = 'rgba(0,0,0,.35)';
+        c.beginPath(); c.ellipse(0, 0, noteRx(sn.d) * cs, noteRy(sn.d) * cs, 0, 0, Math.PI * 2); c.fill(); c.restore();
+      }
     } else if (this.tool === 'hl' && this.st?.moved && this.st.start) {
       const vr = this.v.view.getBoundingClientRect();
       const x0 = vr.left - lr.left + Math.min(this.st.start.cx, pt.cx), x1 = vr.left - lr.left + Math.max(this.st.start.cx, pt.cx);

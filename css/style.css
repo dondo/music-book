@@ -247,17 +247,38 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-pop button { min-width: 32px; padding: 0 8px; }
 .ann-pop .ok { background: #2e7d4f; border-color: #55b37d; color: #fff; }
 .ann-bar.top { bottom: auto; top: max(4px, env(safe-area-inset-top)); left: 8px; right: 290px; width: fit-content; max-width: none; margin-inline: auto; transform: none; }
-#viewer.ann-avail.ann-dock-top .viewer-title { display: none; }
-#viewer.ann-avail.ann-dock-bottom .page-indicator { left: auto; right: 12px; transform: none; }
-.ann-bar.left, .ann-bar.right { flex-direction: column; top: 50%; bottom: auto; transform: translateY(-50%); max-width: none; max-height: 92vh; overflow-x: visible; overflow-y: auto; }
+#viewer.ann-avail.ann-dock-top .viewer-title, #viewer.ann-avail.ann-dock-top-left .viewer-title, #viewer.ann-avail.ann-dock-top-right .viewer-title { display: none; }
+#viewer.ann-avail.ann-dock-bottom .page-indicator, #viewer.ann-avail.ann-dock-bottom-left .page-indicator { left: auto; right: 12px; transform: none; }
+#viewer.ann-avail.ann-dock-bottom-right .page-indicator { left: 12px; transform: none; }
+/* corners: the bar keeps to its own side of the screen (top corners stay clear of the close and zoom buttons, bottom corners of the piece buttons) */
+.ann-bar.top-left, .ann-bar.top-right { bottom: auto; top: max(4px, env(safe-area-inset-top)); width: fit-content; max-width: calc(100% - 214px); transform: none; }
+.ann-bar.top-left { left: 8px; right: auto; }
+.ann-bar.top-right { left: auto; right: 206px; }
+.ann-bar.bottom-left, .ann-bar.bottom-right { width: fit-content; max-width: calc(100% - 16px); transform: none; }
+.ann-bar.bottom-left { left: max(8px, env(safe-area-inset-left)); right: auto; }
+.ann-bar.bottom-right { left: auto; right: max(8px, env(safe-area-inset-right)); }
+#viewer:has(.piece-prev:not([hidden])) .ann-bar.bottom-left { left: 66px; max-width: calc(100% - 132px); }
+#viewer:has(.piece-next:not([hidden])) .ann-bar.bottom-right { right: 66px; max-width: calc(100% - 132px); }
+/* vertical corners: a column against that side (the top ones clear the close and zoom buttons, the bottom ones the piece buttons) */
+.ann-bar.top-left-v, .ann-bar.top-right-v, .ann-bar.bottom-left-v, .ann-bar.bottom-right-v { transform: none; max-height: calc(100% - 72px); }
+.ann-bar.top-left-v, .ann-bar.bottom-left-v { left: max(8px, env(safe-area-inset-left)); right: auto; }
+.ann-bar.top-right-v, .ann-bar.bottom-right-v { right: max(8px, env(safe-area-inset-right)); left: auto; }
+.ann-bar.top-left-v { top: max(4px, env(safe-area-inset-top)); bottom: auto; }
+.ann-bar.top-right-v { top: 64px; bottom: auto; }
+.ann-bar.bottom-left-v, .ann-bar.bottom-right-v { top: auto; }
+#viewer:has(.piece-prev:not([hidden])) .ann-bar.bottom-left-v { bottom: 56px; max-height: calc(100% - 128px); }
+#viewer:has(.piece-next:not([hidden])) .ann-bar.bottom-right-v { bottom: 56px; max-height: calc(100% - 128px); }
+.ann-bar.vert { flex-direction: column; max-width: none; max-height: 92vh; overflow-x: visible; overflow-y: auto; }
+.ann-bar.left, .ann-bar.right { top: 50%; bottom: auto; transform: translateY(-50%); }
 .ann-bar.left { left: 8px; right: auto; }
 .ann-bar.right { left: auto; right: 8px; }
-.ann-bar.left .ann-group, .ann-bar.right .ann-group { flex-direction: column; }
-.ann-bar.left .ann-group + .ann-group, .ann-bar.right .ann-group + .ann-group { padding-left: 0; border-left: 0; padding-top: 8px; border-top: 1px solid var(--float-sep); }
+.ann-bar.vert .ann-group { flex-direction: column; }
+.ann-bar.vert .ann-group + .ann-group { padding-left: 0; border-left: 0; padding-top: 8px; border-top: 1px solid var(--float-sep); }
 .ann-layer.move { cursor: pointer; }            /* pointing hand: nothing selected yet */
 .ann-layer.move.selected { cursor: grab; }       /* open hand: an annotation is selected */
 .ann-layer.move.dragging { cursor: grabbing; }
-.ann-layer.fing { cursor: none; }   /* the box drawn on the hint canvas is the cursor */
+.ann-layer.fing.hint-on, .ann-layer.erasing.hint-on { cursor: none; }   /* the box drawn on the hint canvas is the cursor (only where it is drawn) */
+.ann-layer.off.off:not(.dragging) { cursor: default; }   /* off the music: the standard arrow, whatever the tool */
 .ann-nudge .ann-del { background: #8a2b2b; border-color: #c25a5a; color: #fff; }
 
 /* annotation toolbar: collapsed pencil / icons with words / icons only */
@@ -268,12 +289,13 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-bar.mode-words button:has(.lbl) { width: auto; padding: 0 13px 0 10px; gap: 7px; justify-content: flex-start; }
 .ann-bar.mode-words .lbl { display: inline; font-size: 13px; white-space: nowrap; }
 .ann-bar.mode-collapsed .lbl { display: none; }
-.ann-bar.left.mode-words .ann-group, .ann-bar.right.mode-words .ann-group { align-items: stretch; }
+.ann-bar.vert.mode-words .ann-group { align-items: stretch; }
 .ann-bar.mode-words .ann-pencil-btn .tri svg { transform: scaleX(-1); }      /* ◂ while the names are showing: click to collapse to icons */
-.ann-dockmenu { position: absolute; z-index: 6; display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 14px;
+.ann-dockmenu { position: absolute; z-index: 6; display: grid; grid-template-columns: repeat(3, 44px); gap: 4px; padding: 6px; border-radius: 14px;
   background: var(--float-hi); border: 1px solid var(--float-line); box-shadow: var(--float-shadow); }
 .ann-dockmenu[hidden] { display: none; }
-.ann-dockmenu button { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 14px 0 10px; border-radius: 19px; font-size: 14px; white-space: nowrap; justify-content: flex-start; }
+.ann-dockmenu button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border-radius: 12px; }
+.ann-dockmenu button:disabled { opacity: .35; }
 
 .ann-nudgers { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
 .ann-nudgers[hidden] { display: none; }
@@ -311,20 +333,21 @@ html.is-local::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 
 /* the tint swatches sit right after Highlight and the eraser sizes right after Erase, inside the tools group */
 .ann-sub { display: flex; gap: 3px; align-items: center; flex: none; padding: 0 4px; border-radius: 18px; background: var(--float-sep); }
-.ann-bar.left .ann-sub, .ann-bar.right .ann-sub { flex-direction: column; }
+.ann-bar.vert .ann-sub { flex-direction: column; }
+.ann-accs .acc-g { font: 22px/1 "Times New Roman", Times, serif; }
 
 
 /* docked on the right the bar grows leftwards, so the arrows are the other way round: ◂ expands, ▸ collapses */
-.ann-bar.right .ann-pencil-btn .tri svg { transform: scaleX(-1); }
-.ann-bar.right.mode-words .ann-pencil-btn .tri svg { transform: none; }
+.ann-bar.vert.side-r .ann-pencil-btn .tri svg { transform: scaleX(-1); }
+.ann-bar.vert.side-r.mode-words .ann-pencil-btn .tri svg { transform: none; }
 /* docked left or right: the arrow stays on the toolbar's outer edge, so it doesn't shift sideways when the names appear */
-.ann-bar.left, .ann-bar.right { align-items: stretch; }
-.ann-bar.left .ann-pencil, .ann-bar.left.mode-words .ann-pencil { align-items: flex-start; }
-.ann-bar.right .ann-pencil, .ann-bar.right.mode-words .ann-pencil { align-items: flex-end; }
-.ann-bar.left.mode-collapsed, .ann-bar.right.mode-collapsed { padding: 6px 8px; }
+.ann-bar.vert { align-items: stretch; }
+.ann-bar.vert.side-l .ann-pencil, .ann-bar.vert.side-l.mode-words .ann-pencil { align-items: flex-start; }
+.ann-bar.vert.side-r .ann-pencil, .ann-bar.vert.side-r.mode-words .ann-pencil { align-items: flex-end; }
+.ann-bar.vert.mode-collapsed { padding: 6px 8px; }
 /* docked top or bottom the arrows are flipped: ◂ expands, ▸ collapses (like the right edge) */
-.ann-bar.top .ann-pencil-btn .tri svg, .ann-bar.bottom .ann-pencil-btn .tri svg { transform: scaleX(-1); }
-.ann-bar.top.mode-words .ann-pencil-btn .tri svg, .ann-bar.bottom.mode-words .ann-pencil-btn .tri svg { transform: none; }
+.ann-bar:not(.vert) .ann-pencil-btn .tri svg { transform: scaleX(-1); }
+.ann-bar:not(.vert).mode-words .ann-pencil-btn .tri svg { transform: none; }
 
 /* closed: the original pen; open: the expand/collapse triangle */
 .ann-pencil-btn span { display: inline-flex; }
@@ -367,8 +390,8 @@ dialog#ask-dialog { width: min(420px, 92vw); }
 
 /* the page you came back to (shown briefly when a piece reopens on a later page) */
 .big-page { white-space: nowrap; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 6; pointer-events: none;
-  padding: .12em .5em; border-radius: .25em; font: 700 clamp(48px, 12vw, 140px)/1 system-ui, -apple-system, sans-serif; letter-spacing: .04em;
-  color: #fff; background: rgba(20, 22, 26, .78); box-shadow: 0 6px 30px rgba(0, 0, 0, .4); opacity: 0; transition: opacity .35s; }
+  font: 700 clamp(48px, 12vw, 140px)/1 system-ui, -apple-system, sans-serif; letter-spacing: .04em;
+  color: rgba(110, 110, 110, .5); opacity: 0; transition: opacity .4s; }
 .big-page.show { opacity: 1; }
 /* on a touch screen there is no hover to reveal the title, so it stays visible */
 @media (hover: none) { .viewer-title { opacity: 1; } }

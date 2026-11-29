@@ -159,7 +159,7 @@ class Viewer {
     el.textContent = `PAGE ${n}`;
     el.classList.add('show');
     clearTimeout(this._bigT);
-    this._bigT = setTimeout(() => el.classList.remove('show'), 1600);
+    this._bigT = setTimeout(() => el.classList.remove('show'), 1100);          // 1.1 s shown + 0.4 s fade = 1.5 s
   }
 
   // Which screen holds the position we last left off at?
@@ -203,6 +203,15 @@ class Viewer {
     this.zoom = this._nearestLevel(Math.min(Math.max(this.zoom, MIN_ZOOM), this.maxZoom));   // zoom only takes the values in `levels`
     this.scale = fitW * this.zoom;
     this.screens = packScreens(shown, this.scale, h).map(s => s.map(k => this.vis[k]));
+    // A header or footer must never sit alone on a screen: if showing them left one stranded (the first system no longer fits
+    // under the title at this size), step down to the next size, where it does.
+    const alone = () => this.screens.some(s => s.every(i => L.blocks[i].kind === 'header' || L.blocks[i].kind === 'footer'));
+    for (let g = 0; g < 30 && !hide && alone(); g++) {
+      const lower = this.levels.find(z => z < this.zoom - 1e-6);
+      if (lower == null) break;
+      this.zoom = lower; this.scale = fitW * lower;
+      this.screens = packScreens(shown, this.scale, h).map(s => s.map(k => this.vis[k]));
+    }
     let at = this.screens.findIndex(s => s.includes(anchor));
     if (at < 0) at = this.screens.findIndex(s => s[0] > anchor);   // anchor was hidden: next shown block
     this.screen = at < 0 ? this.screens.length - 1 : at;

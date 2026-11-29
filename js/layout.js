@@ -15,7 +15,7 @@
 //   blocks are in reading order; block i covers page p from y0 to y1 and holds `st` staves.
 //   x0..x1 is the widest horizontal extent of any ink on any page.
 
-const LAYOUT_VERSION = 6;
+const LAYOUT_VERSION = 8;
 const MAX_SIDE = 2400;       // analysis picture: longest side in pixels
 const INK = 200;             // luminance below this counts as ink
 
@@ -58,34 +58,46 @@ function scanPage(ink, W, H) {
   if (y1 < 0) return { empty: true, rowCount, W, H };
   const boxW = x1 - x0 + 1;
 
-  // 1. rows that look like part of a long horizontal line
-  const need = Math.max(0.3 * boxW, 0.15 * W);
-  const clusters = [];
-  let cur = null;
-  for (let y = y0; y <= y1; y++) {
-    if (runLen[y] >= need) {
-      if (cur && y - cur.last <= 2) { cur.last = y; cur.sum += y; cur.n++; cur.left = Math.min(cur.left, runStart[y]); cur.right = Math.max(cur.right, runEnd[y]); }
-      else { cur = { first: y, last: y, sum: y, n: 1, left: runStart[y], right: runEnd[y] }; clusters.push(cur); }
+  // 1+2. find staves: rows that look like part of a long horizontal line, then runs of 4-6 equally spaced lines
+  const findStaves = need => {
+    const clusters = [];
+    let cur = null;
+    for (let y = y0; y <= y1; y++) {
+      if (runLen[y] >= need) {
+        if (cur && y - cur.last <= 2) { cur.last = y; cur.sum += y; cur.n++; cur.left = Math.min(cur.left, runStart[y]); cur.right = Math.max(cur.right, runEnd[y]); }
+        else { cur = { first: y, last: y, sum: y, n: 1, left: runStart[y], right: runEnd[y] }; clusters.push(cur); }
+      }
     }
-  }
-  const lines = clusters.filter(c => c.n <= 8).map(c => ({ y: c.sum / c.n, left: c.left, right: c.right, th: c.n }));
-
-  // 2. staves = runs of 4-6 equally spaced lines
-  const staves = [];
-  let i = 0;
-  while (i < lines.length - 3) {
-    let d = lines[i + 1].y - lines[i].y;
-    let j = i + 1;
-    while (j + 1 < lines.length && Math.abs((lines[j + 1].y - lines[j].y) - d) <= 0.3 * d) {
-      j++;
-      d = (lines[j].y - lines[i].y) / (j - i);
+    const lines = clusters.filter(c => c.n <= 8).map(c => ({ y: c.sum / c.n, left: c.left, right: c.right, th: c.n }));
+    const out = [];
+    let i = 0;
+    while (i < lines.length - 3) {
+      let d = lines[i + 1].y - lines[i].y;
+      let j = i + 1;
+      while (j + 1 < lines.length && Math.abs((lines[j + 1].y - lines[j].y) - d) <= 0.3 * d) {
+        j++;
+        d = (lines[j].y - lines[i].y) / (j - i);
+      }
+      const n = j - i + 1;
+      if (n >= 4 && n <= 6 && d >= 3) {
+        const grp = lines.slice(i, j + 1);
+        out.push({ top: grp[0].y, bottom: grp[n - 1].y, d, th: grp.reduce((a, l) => a + l.th, 0) / n, left: Math.min(...grp.map(l => l.left)), right: Math.max(...grp.map(l => l.right)) });
+        i = j + 1;
+      } else i++;
     }
-    const n = j - i + 1;
-    if (n >= 4 && n <= 6 && d >= 3) {
-      const grp = lines.slice(i, j + 1);
-      staves.push({ top: grp[0].y, bottom: grp[n - 1].y, d, th: grp.reduce((a, l) => a + l.th, 0) / n, left: Math.min(...grp.map(l => l.left)), right: Math.max(...grp.map(l => l.right)) });
-      i = j + 1;
-    } else i++;
+    return out;
+  };
+  const staves = findStaves(Math.max(0.3 * boxW, 0.15 * W));
+  if (staves.length) {
+    // A short last system (a final line holding only a couple of measures) has staves too short for that test.
+    // Look again with a lower bar and keep only extra staves that match the size of the ones already found.
+    const ds = staves.map(t => t.d).sort((p, q) => p - q), md = ds[ds.length >> 1];
+    for (const t of findStaves(Math.max(0.08 * boxW, 0.05 * W))) {
+      if (Math.abs(t.d - md) > 0.15 * md) continue;
+      if (staves.some(o => t.top <= o.bottom + 0.5 * md && t.bottom >= o.top - 0.5 * md)) continue;
+      staves.push(t);
+    }
+    staves.sort((p, q) => p.top - q.top);
   }
 
   // 3. is a staff joined to the next one by a barline at its left edge?
@@ -223,7 +235,9 @@ function systemGapThreshold(pageScans) {
     const r = gaps[k + 1] / Math.max(gaps[k], 0.01);
     if (r > best) { best = r; at = k; }
   }
-  return best >= 1.35 ? Math.sqrt(gaps[at] * gaps[at + 1]) : 0;
+  // the small group must be small in absolute terms too (a part staff sits close above the piano); otherwise two pages
+  // whose lines are merely spaced differently would have all their systems glued together
+  return best >= 1.35 && gaps[at] <= 7 ? Math.sqrt(gaps[at] * gaps[at + 1]) : 0;
 }
 
 // Split one page into segments [{y0,y1}] (picture pixels) that can be cut apart without touching ink.
