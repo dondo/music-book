@@ -89,11 +89,11 @@ body.dragging #drop-hint { display: grid; }
 .zoom[hidden] { display: none; }
 .zoom button { height: 40px; min-width: 40px; padding: 0 10px; border-radius: 20px; font-size: 20px; line-height: 1;
   background: var(--float); border-color: var(--float-line); }
-/* headers/footers toggle: sits in the top-right corner of the first screen of music (placed by viewer.js) */
-.extras-toggle { position: absolute; z-index: 3; width: 40px; height: 40px; min-width: 0; padding: 0; border-radius: 8px;
+/* headers/footers toggle: sits beside the piece title at the top of the viewer */
+.extras-toggle { flex: none; width: 34px; height: 34px; min-width: 0; padding: 0; border-radius: 8px; pointer-events: auto;
   display: flex; align-items: center; justify-content: center; opacity: .85; transition: opacity .2s;
-  background: none; border: 0; box-shadow: none; color: #9a9da3; }      /* just the page icon, drawn on the white sheet */
-.extras-toggle svg { width: 30px; height: 30px; overflow: visible; }
+  background: none; border: 0; box-shadow: none; color: #9a9da3; }
+.extras-toggle svg { width: 24px; height: 24px; overflow: visible; }
 .extras-toggle svg > path:first-child { fill: #fafafa; }
 .extras-toggle svg > path { stroke-width: 1.1; }
 .extras-toggle:hover, .extras-toggle:active, .extras-toggle:focus-visible { opacity: 1; background: none; }
@@ -109,8 +109,9 @@ body.dragging #drop-hint { display: grid; }
 .close { position: absolute; top: max(10px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right));
   width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 26px; line-height: 1;
   background: var(--float); border-color: var(--float-line); z-index: 2; }
-.viewer-title { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); height: 40px; line-height: 40px; text-align: center;
-  max-width: clamp(80px, calc(100vw - 680px), 60vw); overflow: hidden; text-overflow: ellipsis;
+.viewer-head { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); height: 40px; display: flex; align-items: center; gap: 6px; pointer-events: none; z-index: 3; }
+.viewer-title { height: 40px; line-height: 40px; text-align: center;
+  max-width: clamp(80px, calc(100vw - 720px), 60vw); overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; font-size: 13px; color: var(--hint); pointer-events: none; opacity: 0; transition: opacity .3s; }
 .page-indicator { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
   background: var(--float); padding: 3px 12px; border-radius: 999px; font-size: 13px;
@@ -248,6 +249,7 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-pop .ok { background: #2e7d4f; border-color: #55b37d; color: #fff; }
 .ann-bar.top { bottom: auto; top: max(4px, env(safe-area-inset-top)); left: 8px; right: 290px; width: fit-content; max-width: none; margin-inline: auto; transform: none; }
 #viewer.ann-avail.ann-dock-top .viewer-title, #viewer.ann-avail.ann-dock-top-left .viewer-title, #viewer.ann-avail.ann-dock-top-right .viewer-title { display: none; }
+#viewer.ann-avail.ann-dock-top .viewer-head, #viewer.ann-avail.ann-dock-top-left .viewer-head, #viewer.ann-avail.ann-dock-top-right .viewer-head { top: 60px; }   /* under the toolbar */
 #viewer.ann-avail.ann-dock-bottom .page-indicator, #viewer.ann-avail.ann-dock-bottom-left .page-indicator { left: auto; right: 12px; transform: none; }
 #viewer.ann-avail.ann-dock-bottom-right .page-indicator { left: 12px; transform: none; }
 /* corners: the bar keeps to its own side of the screen (top corners stay clear of the close and zoom buttons, bottom corners of the piece buttons) */

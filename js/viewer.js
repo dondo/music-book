@@ -467,19 +467,8 @@ class Viewer {
     this._screenCanvas(idx + 1);                           // get the next page turn ready
   }
 
-  // The headers/footers button lives in the top-right corner of the sheet music, on the first screen only.
-  _placeExtras() {
-    const b = this.extrasBtn, el = this.view || this.stage.firstElementChild;
-    const show = !!(this.hasExtras && this.layout && this.screen === 0 && el);
-    b.hidden = !show;
-    if (!show) return;
-    const r = el.getBoundingClientRect(), rr = this.root.getBoundingClientRect(), s = 40, m = 8;
-    b.style.left = Math.max(4, Math.min(r.right - rr.left - m - s, rr.width - s - 4)) + 'px';
-    let top = r.top - rr.top + m;
-    const left = r.right - rr.left - m - s, zb = this.zoomBox.getBoundingClientRect();
-    if (!this.zoomBox.hidden && left < zb.right - rr.left && left + s > zb.left - rr.left) top = Math.max(top, zb.bottom - rr.top + 4);   // keep clear of the zoom buttons
-    b.style.top = Math.max(4, top) + 'px';
-  }
+  // The headers/footers button sits beside the title; it shows whenever the piece has headers or footers.
+  _placeExtras() { this.extrasBtn.hidden = !(this.hasExtras && this.layout); }
 
   // Redraw the current screen: the music, then the annotations on top.
   paint() {
