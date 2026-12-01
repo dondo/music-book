@@ -265,6 +265,7 @@ class Annotator {
         <button type="button" data-tool="move" title="(M) Move: drag an annotation, or tap to select it (then arrow keys or the arrows nudge it, Delete removes it)" aria-label="Move">${ICONS.move}${LBL('Move')}</button>
       </div>
       <div class="ann-group ann-nudge" hidden>
+        <button type="button" class="ann-edit" title="Edit the fingering" aria-label="Edit" hidden>${ICONS.pencil}${LBL('Edit')}</button>
         <button type="button" class="ann-del" title="Delete ( Delete )" aria-label="Delete">${ICONS.del}${LBL('Delete')}</button>
       </div>
       <div class="ann-group">
@@ -295,6 +296,7 @@ class Annotator {
       e.stopPropagation();
       if (b.dataset.tool) this._selectTool(b.dataset.tool);
       else if (b.dataset.nudge) { if (e.detail === 0) this._nudgeBy(b.dataset.nudge, e.shiftKey); }
+      else if (b.classList.contains('ann-edit')) this._editSel();
       else if (b.classList.contains('ann-del')) this._deleteSel();
       else if (b.dataset.color) { this.color = b.dataset.color; this._saveState(); }
       else if (b.dataset.acc) { this.acc = b.dataset.acc; this._saveState(); }
@@ -518,6 +520,7 @@ class Annotator {
     this.bar.querySelector('.ann-accs').hidden = this.tool !== 'note';
     this.bar.querySelector('.ann-undo').disabled = !this.anns?.undoStack.length;
     this.bar.querySelector('.ann-nudge').hidden = !(this.tool === 'move' && this.sel);
+    this.bar.querySelector('.ann-edit').hidden = !(this.sel && this.sel.length === 1 && this.sel[0].t === 'fing');      // Edit: only a selected fingering
     this.layer.classList.toggle('move', this.tool === 'move');
     this.layer.classList.toggle('selected', !!this.sel);                    // Move cursor: pointing hand, then grab hand once something is selected
     this.layer.classList.toggle('dragging', !!(this.st && this.st.drag));
@@ -744,8 +747,18 @@ class Annotator {
   }
 
   // ----- fingering -----
-  _openPop(pt) {
-    const hit = this.anns.items.filter(i => i.t === 'fing' && i.p === pt.p && circleHitsBox(pt.x, pt.y, 0, fingBox(i))).pop();
+  // The Edit button: open the fingering editor on the selected fingering, the cursor after its last character.
+  _editSel() {
+    const it = this.sel && this.sel.length === 1 && this.sel[0].t === 'fing' ? this.sel[0] : null;
+    if (!it || !this.anns || !this.v.geom || !this.v.view) return;
+    const at = this._toLayer(it.p, it.x, it.y);
+    if (!at) return;
+    const lr = this.layer.getBoundingClientRect(), vr = this.v.view.getBoundingClientRect();
+    this._openPop({ b: this._blockFor(it), p: it.p, x: it.x, y: it.y, cx: lr.left + at[0] - vr.left, cy: lr.top + at[1] - vr.top, clientX: lr.left + at[0], clientY: lr.top + at[1] }, it);
+  }
+
+  _openPop(pt, item) {
+    const hit = item || this.anns.items.filter(i => i.t === 'fing' && i.p === pt.p && circleHitsBox(pt.x, pt.y, 0, fingBox(i))).pop();
     this.pending = { pt, existing: hit || null };
     this.input.value = hit ? hit.s : '';
     this.pop.querySelector('.del').hidden = !hit;          // only a fingering that is already there can be deleted
@@ -756,7 +769,8 @@ class Annotator {
     this.pop.style.left = `${left}px`;
     this.pop.style.top = `${Math.max(8, top)}px`;
     this.input.focus();
-    this.input.select();
+    if (item) { const n = this.input.value.length; this.input.setSelectionRange(n, n); }      // (from the Edit button: the cursor at the end of the text, to add to it or backspace)
+    else this.input.select();
     this._clearHint();                                     // draws the box where the number will go
   }
 
@@ -777,6 +791,7 @@ class Annotator {
       const blk = this.v.geom.blocks.find(k => k === pd.pt.b) || this._blockFor(it);
       if (blk) this._place(it, blk);
       A.items.push(it); op.add.push(it);
+      if (pd.existing && this.sel && this.sel.some(x => x.id === pd.existing.id)) this.sel = [it];      // an edited fingering stays selected
     }
     this._closePop();
     A.commit(op);
