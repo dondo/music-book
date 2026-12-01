@@ -79,3 +79,7 @@ MIDI bindings cover only page and piece turning (next/previous page, next/previo
 ## Icons
 
 `icons/icon.svg` is the source (blue tile, staff, white note, like the Music Theory app). `python3 tools/make-icons.py` (needs `rsvg-convert`) makes the PNGs used for the iPad/iPhone home screen (`apple-touch-icon`) and the installable-app manifest; run it after changing the SVG, then `tools/build.py`.
+
+## Credits
+
+The note and accidental marks use the **Leland** music font from MuseScore (© MuseScore Limited), under the SIL Open Font License 1.1; the font and its license are in `vendor/leland/`.
