@@ -20,7 +20,7 @@ const COLORS = [['Yellow', '#ffe14d'], ['Green', '#7be08a'], ['Pink', '#ff8fc2']
 const TOOL_KEYS = { f: 'fing', h: 'hl', n: 'note', e: 'erase', m: 'move' };
 const FING_COLOR = '#1d4ed8';
 const FING_SIZE = 1.8;                      // font size, in staff spaces
-const NOTE = { rx: 0.62, ry: 0.46, rot: -0.38, grow: 1 };   // notehead half-axes in staff spaces, tilt in radians; grow = extra page units on each radius (2 more across)
+const NOTE = { rx: 0.65, ry: 0.53, grow: 0.6 };   // notehead half-axes in staff spaces, tilt in radians; grow = extra page units on each radius (2 more across)
 const ACC = { s: '\u266F', f: '\u266D', n: '\u266E' };    // accidental signs
 const ACC_TITLES = { o: 'Note', s: 'Sharp', f: 'Flat', n: 'Natural' };
 const DURS = [['4', 'Solid note (quarter, eighth, sixteenth)'], ['2', 'Half note (open)'], ['1', 'Whole note (open)']];      // the note menu, nearest the palette first
@@ -28,28 +28,25 @@ const ACC_KINDS = ['s', 'f', 'n'];
 const noteRx = d => NOTE.rx * d + NOTE.grow, noteRy = d => NOTE.ry * d + NOTE.grow;
 const eraserR = d => (noteRx(d) + noteRy(d)) / 2;           // the eraser is one size: the same as the note dot
 const uid = () => crypto.randomUUID();
-// The natural sign, as an engraved one: two thin stems (the left one reaching up, the right one down) joined by two slanted bars; 2.8 staff
-// spaces tall, point-symmetric about its centre. The shapes are in units of u = one staff space, relative to the centre (x, y).
-const NAT = { stems: [[-0.42, -1.4, 0.11, 2.2], [0.31, -0.8, 0.11, 2.2]], bars: [[[-0.37, -0.44], [0.37, -0.8], [0.37, -0.46], [-0.37, -0.1]], [[-0.37, 0.46], [0.37, 0.1], [0.37, 0.44], [-0.37, 0.8]]] };
-function drawNatural(c, x, y, u) {
-  c.beginPath();
-  for (const [sx, sy, w, h] of NAT.stems) c.rect(x + sx * u, y + sy * u, w * u, h * u);
-  for (const bar of NAT.bars) { bar.forEach(([px, py], i) => i ? c.lineTo(x + px * u, y + py * u) : c.moveTo(x + px * u, y + py * u)); c.closePath(); }
-  c.fill();
+// The noteheads and accidentals are the actual engraved shapes of the Leland music font (SMuFL, SIL Open Font License), so they match printed
+// music. Outlines in font units (250 = one staff space), y down; x starts at the left edge, y = 0 is the pitch line of the note. w = width,
+// cy = the shape's vertical centre (for centring it in a button).
+const LEL = {
+  '4': { w: 325, cy: 0, p: 'M0 42C0 85 31 133 112 133C216 133 325 48 325 -40C325 -99 275 -132 213 -132C116 -132 0 -50 0 42Z' },
+  '2': { w: 325, cy: 0, p: 'M75 86C42 86 35 59 35 50C35 1 203 -85 250 -85C274 -85 290 -71 290 -49C290 1 121 86 75 86ZM213 -132C116 -132 0 -51 0 42C0 85 31 133 112 133C216 133 325 48 325 -40C325 -99 275 -132 213 -132Z' },
+  '1': { w: 373, cy: 0, p: 'M195 102C167 102 148 94 135 69C122 44 104 -20 103 -47C101 -74 111 -90 135 -98C147 -102 163 -104 178 -104C206 -104 224 -98 238 -71C252 -44 270 20 270 45C270 94 236 102 195 102ZM187 -136C49 -136 0 -66 0 -1C0 64 49 134 187 134C325 134 373 64 373 -1C373 -66 325 -136 187 -136Z' },
+  s: { w: 244, cy: 0, p: 'M78 -74 167 -92V73L78 92ZM233 -105C239 -106 244 -113 244 -119V-178C244 -186 238 -192 230 -192H228L195 -185V-334H167V-179L78 -161V-302H50V-155L11 -147C5 -146 0 -139 0 -133V-75C0 -67 6 -61 14 -61H17L50 -68V97L11 105C5 106 0 113 0 119V177C0 185 6 191 14 191H17L50 184V333H78V178L167 160V301H195V154L233 147C239 146 244 139 244 133V74C244 66 238 60 230 60H228L195 67V-98Z' },
+  f: { w: 203, cy: -139, p: 'M132 -40C132 39 91 81 33 127L36 -68C38 -77 53 -106 93 -106C129 -106 132 -72 132 -51ZM120 -155C70 -155 41 -124 36 -118L40 -439C40 -447 34 -453 26 -453H14C6 -453 0 -447 0 -439L5 162C5 170 11 176 19 176C21 176 25 175 27 174C113 131 203 49 203 -54C203 -106 179 -155 120 -155Z' },
+  n: { w: 171, cy: -1, p: 'M28 97V-67L144 -100V65ZM166 -183C164 -185 161 -186 158 -186C157 -186 155 -185 154 -185L28 -150V-325H0V170C0 178 6 183 14 183H18L144 148V323H171V-172C171 -176 169 -181 166 -183Z' },
+};
+const LELP = {};
+// Draws shape k centred across x, with its pitch line at y; sc = page pixels per font unit (staff spacing / 250).
+function drawLel(c, k, x, y, sc) {
+  const g = LEL[k]; c.save(); c.translate(x - g.w * sc / 2, y); c.scale(sc, sc);
+  c.fill(LELP[k] || (LELP[k] = new Path2D(g.p)), 'evenodd'); c.restore();
 }
-const natIcon = () => { const u = 7.4, f = n => (12 + n * u).toFixed(2);
-  const d = NAT.stems.map(([sx, sy, w, h]) => `M${f(sx)} ${f(sy)}h${(w * u).toFixed(2)}v${(h * u).toFixed(2)}h${(-w * u).toFixed(2)}z`).join('')
-    + NAT.bars.map(b => b.map(([px, py], i) => (i ? 'L' : 'M') + f(px) + ' ' + f(py)).join('') + 'Z').join('');
-  return ICON(`<path d="${d}" fill="currentColor" stroke="none"/>`); };
-// A notehead, drawn at the origin of `c`, whose half-axes are rx, ry (page pixels): solid, or (dur '2' half, '1' whole) an open head shaped like
-// an engraved one: a ring whose slanted hole leaves thick sides and thin top and bottom; the whole one is upright and wider. No stems.
-function noteGlyph(c, dur, rx, ry) {
-  const ell = (a, b, rot) => { c.moveTo(a * Math.cos(rot), a * Math.sin(rot)); c.ellipse(0, 0, a, b, rot, 0, Math.PI * 2); };
-  c.beginPath();
-  if (dur === '1') { ell(rx * 1.3, ry, 0); ell(rx * 0.5, ry * 0.78, -0.95); c.fill('evenodd'); }
-  else if (dur === '2') { ell(rx, ry, NOTE.rot); ell(rx * 0.74, ry * 0.5, NOTE.rot - 0.42); c.fill('evenodd'); }
-  else { ell(rx, ry, NOTE.rot); c.fill(); }
-}
+// A notehead (dur '4' solid, '2' open half, '1' open whole; no stems), centred on the origin of `c`; rx = half the width of a solid head, in pixels.
+function noteGlyph(c, dur, rx) { drawLel(c, dur, 0, 0, rx * 2 / 325); }
 
 // ---------- staff helpers ----------
 const stavesOn = (layout, p) => (layout.staves || []).filter(s => s.p === p);
@@ -152,14 +149,9 @@ function draw(ctx, geom, items, layout, base) {
     const Y = y => b.top + (y - b.y0) * S;
     ctx.fillStyle = '#000';
     for (const it of mine) if (it.t === 'note') {
-      if (it.a === 'n') { drawNatural(ctx, X(it.x), Y(it.y), it.d * S); continue; }
-      if (it.a && ACC[it.a]) {
-        ctx.save(); ctx.font = `${2.9 * it.d * S}px "Times New Roman", Times, serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(ACC[it.a], X(it.x), Y(it.y)); ctx.restore();
-        continue;
-      }
+      if (it.a && LEL[it.a]) { drawLel(ctx, it.a, X(it.x), Y(it.y), it.d * S / 250); continue; }
       ctx.save(); ctx.translate(X(it.x), Y(it.y)); ctx.strokeStyle = '#000';
-      noteGlyph(ctx, it.n || '4', noteRx(it.d) * S, noteRy(it.d) * S);
+      noteGlyph(ctx, it.n || '4', noteRx(it.d) * S);
       ctx.restore();
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
@@ -239,16 +231,10 @@ const ICONS = {
   expand: ICON('<path d="M8.5 5.5v13l8-6.5z" fill="currentColor" stroke-width="1.2"/>'),      /* a plain triangle: points right to expand, flips to point left to collapse */
   left: ICON('<path d="M15 5 8 12l7 7"/>'), right: ICON('<path d="m9 5 7 7-7 7"/>'), up: ICON('<path d="m5 15 7-7 7 7"/>'), down: ICON('<path d="m5 9 7 7 7-7"/>'),
 };
-// SVG ellipse outline as a path (rotation in degrees), so an open head can be one evenodd path like the one drawn on the page
-const ellP = (cx, cy, a, b, deg) => { const r = deg * Math.PI / 180, dx = a * Math.cos(r), dy = a * Math.sin(r), f = n => n.toFixed(2);
-  return `M${f(cx - dx)} ${f(cy - dy)}A${a} ${b} ${deg} 1 0 ${f(cx + dx)} ${f(cy + dy)}A${a} ${b} ${deg} 1 0 ${f(cx - dx)} ${f(cy - dy)}Z`; };
-const OPEN = d => ICON(`<path d="${d}" fill="currentColor" fill-rule="evenodd" stroke="none"/>`);
-const DUR_ICONS = {
-  '4': ICON('<ellipse cx="12" cy="12" rx="6.6" ry="4.9" transform="rotate(-22 12 12)" fill="currentColor" stroke="none"/>'),
-  '2': OPEN(ellP(12, 12, 8.4, 6.2, -22) + ellP(12, 12, 6.2, 3.1, -46)),
-  '1': OPEN(ellP(12, 12, 10.6, 6.2, 0) + ellP(12, 12, 4.1, 4.8, -54)),
-};
-const ACC_BTN = { o: ICON('<ellipse cx="12" cy="12" rx="5.6" ry="4.2" transform="rotate(-22 12 12)" fill="currentColor" stroke="none"/>'), s: `<span class="acc-g">${ACC.s}</span>`, f: `<span class="acc-g">${ACC.f}</span>`, n: natIcon() };   // note tool: notehead or accidental
+// Button icons use the same outlines, centred in the 24-unit icon box.
+const lelIcon = (k, sc) => { const g = LEL[k]; return ICON(`<path transform="translate(12 12) scale(${sc}) translate(${-g.w / 2} ${-g.cy})" d="${g.p}" fill="currentColor" fill-rule="evenodd" stroke="none"/>`); };
+const DUR_ICONS = { '4': lelIcon('4', 0.056), '2': lelIcon('2', 0.056), '1': lelIcon('1', 0.056) };
+const ACC_BTN = { o: ICON('<ellipse cx="12" cy="12" rx="5.6" ry="4.2" transform="rotate(-22 12 12)" fill="currentColor" stroke="none"/>'), s: lelIcon('s', 0.032), f: lelIcon('f', 0.032), n: lelIcon('n', 0.032) };   // note tool: notehead or accidental
 // Where the bar is docked: a screen with a thick bar on the docked edge.
 // Edges keep their own orientation (top and bottom horizontal, left and right vertical). A corner can be either: 'top-left' is
 // horizontal, 'top-left-v' vertical.
@@ -1252,14 +1238,11 @@ class Annotator {
       const sn = snapNote(this.layout, pt.p, pt.y);
       const vr = this.v.view.getBoundingClientRect();
       const gy = vr.top + (pt.cy - 0) + (sn.y - pt.y) * cs - lr.top;
-      if (this.acc === 'n') {
-        c.save(); c.fillStyle = 'rgba(0,0,0,.5)'; drawNatural(c, X, gy, sn.d * cs); c.restore();
-      } else if (this.acc !== 'o') {
-        c.save(); c.font = `${2.9 * sn.d * cs}px "Times New Roman", Times, serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = 'rgba(0,0,0,.5)';
-        c.fillText(ACC[this.acc], X, gy); c.restore();
+      if (this.acc !== 'o') {
+        c.save(); c.fillStyle = 'rgba(0,0,0,.5)'; drawLel(c, this.acc, X, gy, sn.d * cs / 250); c.restore();
       } else {
         c.save(); c.translate(X, gy); c.fillStyle = c.strokeStyle = 'rgba(0,0,0,.5)';
-        noteGlyph(c, this.dur, noteRx(sn.d) * cs, noteRy(sn.d) * cs); c.restore();
+        noteGlyph(c, this.dur, noteRx(sn.d) * cs); c.restore();
       }
     } else if (this.tool === 'hl' && this.st?.moved && this.st.start) {
       const vr = this.v.view.getBoundingClientRect();
