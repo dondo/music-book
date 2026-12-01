@@ -297,6 +297,7 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-bar.mode-collapsed > .ann-group:not(.ann-pencil) { display: none; }
 .ann-bar.mode-collapsed { padding: 4px; border-radius: 22px; }
 .ann-bar.mode-collapsed .ann-pencil-btn { width: 36px; padding: 0; }
+.ann-bar.mode-collapsed.mode-collapsed .ann-group.ann-pencil { padding: 0; border: 0; }      /* (the expand/pencil group now comes last in the bar: close at the start, expand triangle at the end; collapsed, it stands alone) */
 .ann-bar .lbl { display: none; }
 .ann-bar.mode-words button:has(.lbl) { width: auto; padding: 0 13px 0 10px; gap: 7px; justify-content: flex-start; }
 .ann-bar.mode-words .lbl { display: inline; font-size: 13px; white-space: nowrap; }

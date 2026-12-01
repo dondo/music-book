@@ -251,7 +251,9 @@ class Annotator {
     this.layer = el('<div class="ann-layer" hidden><canvas></canvas></div>');
     this.hint = this.layer.firstChild;
     this.bar = el(`<div class="ann-bar mode-collapsed" hidden>
-      <div class="ann-group ann-pencil"><button type="button" class="ann-pencil-btn" aria-label="Annotate"><span class="pen">${ICONS.pencil}</span><span class="tri">${ICONS.expand}</span></button></div>
+      <div class="ann-group ann-closeg">
+        <button type="button" class="ann-close" title="Close the toolbar and stop annotating ( a / Esc )" aria-label="Close">${ICONS.close}${LBL('Close')}</button>
+      </div>
       <div class="ann-group ann-tools">
         <button type="button" data-tool="fing" title="(F) Fingering: tap, then type 1–5, / or -" aria-label="Fingering">${ICONS.fing}${LBL('Fingering')}</button>
         <button type="button" data-tool="hl" title="(H) Highlight: drag a box (tap a highlight to remove it)" aria-label="Highlight">${ICONS.hl}${LBL('Highlight')}</button>
@@ -268,8 +270,8 @@ class Annotator {
       <div class="ann-group">
         <button type="button" class="ann-move" aria-label="Toolbar position" aria-haspopup="menu"></button>
         <button type="button" class="ann-undo" title="Undo ( ⌘Z )" aria-label="Undo">${ICONS.undo}${LBL('Undo')}</button>
-        <button type="button" class="ann-close" title="Close the toolbar and stop annotating ( a / Esc )" aria-label="Close">${ICONS.close}${LBL('Close')}</button>
       </div>
+      <div class="ann-group ann-pencil"><button type="button" class="ann-pencil-btn" aria-label="Annotate"><span class="pen">${ICONS.pencil}</span><span class="tri">${ICONS.expand}</span></button></div>
     </div>`);
     this.pop = el(`<div class="ann-pop" hidden>
       <input type="text" inputmode="none" maxlength="8" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Fingering">
