@@ -177,7 +177,9 @@ class Viewer {
 
   _geometry() {
     const rect = this.stage.getBoundingClientRect();
-    return { w: Math.max(50, Math.floor(rect.width) - PAD), h: Math.max(50, Math.floor(rect.height) - PAD) };
+    // never lay the music out wider than what is actually visible (a page that is wider than the phone would otherwise stretch the viewer)
+    const vw = Math.min(rect.width, window.innerWidth || rect.width, document.documentElement.clientWidth || rect.width);
+    return { w: Math.max(50, Math.floor(vw) - PAD), h: Math.max(50, Math.floor(rect.height) - PAD) };
   }
 
   // Recompute zoom limits and which blocks go on which screen. Keeps the first block on screen in view.
