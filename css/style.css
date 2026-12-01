@@ -290,7 +290,7 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-layer.move { cursor: pointer; }            /* pointing hand: nothing selected yet */
 .ann-layer.move.selected { cursor: grab; }       /* open hand: an annotation is selected */
 .ann-layer.move.dragging { cursor: grabbing; }
-.ann-layer.fing.hint-on, .ann-layer.erasing.hint-on { cursor: none; }   /* the box drawn on the hint canvas is the cursor (only where it is drawn) */
+.ann-layer.fing.hint-on, .ann-layer.erasing.hint-on, .ann-layer.noting.hint-on { cursor: none; }   /* the box drawn on the hint canvas is the cursor (only where it is drawn) */
 .ann-layer.off.off:not(.dragging) { cursor: default; }   /* off the music: the standard arrow, whatever the tool */
 .ann-nudge .ann-del { background: #8a2b2b; border-color: #c25a5a; color: #fff; }
 

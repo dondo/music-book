@@ -627,6 +627,7 @@ class Annotator {
     this.layer.classList.toggle('dragging', !!(this.st && this.st.drag));
     this.layer.classList.toggle('fing', this.tool === 'fing');
     this.layer.classList.toggle('erasing', this.tool === 'erase');
+    this.layer.classList.toggle('noting', this.tool === 'note');
     if (this.tool !== 'move' || !this.sel) this.nudgers.hidden = true;     // the arrows belong to Move with something selected
     if (this.on && this.hint.width) this._clearHint();                     // redraw the Move indicators right away
   }
@@ -1221,7 +1222,7 @@ class Annotator {
     this._clearHint();
     this.layer.classList.toggle('off', !pt);                // off the music (the grey around it) the pointer is the plain arrow
     // the fingering box replaces the mouse pointer, but only where a box is drawn: off the music (the grey around it) the pointer shows
-    this.layer.classList.toggle('hint-on', (this.tool === 'fing' || this.tool === 'erase') && !!this.on && (!!pt || !!(this.pending && !this.pop.hidden)));
+    this.layer.classList.toggle('hint-on', (this.tool === 'fing' || this.tool === 'erase' || this.tool === 'note') && !!this.on && (!!pt || !!(this.pending && !this.pop.hidden)));
     if (!this.on || !pt || (this.pending && !this.pop.hidden)) return;       // (while a fingering is being typed, its box stays put)
     const lr = this.layer.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, cs = this.v.scale;
     if (this.hint.width !== Math.round(lr.width * dpr) || this.hint.height !== Math.round(lr.height * dpr)) this._sizeHint();   // the screen changed size without a resize event (e.g. the iPad's toolbars): stretched previews would sit off the finger
@@ -1238,10 +1239,10 @@ class Annotator {
       const vr = this.v.view.getBoundingClientRect();
       const gy = vr.top + (pt.cy - 0) + (sn.y - pt.y) * cs - lr.top;
       if (this.acc !== 'o') {
-        c.save(); c.font = `${2.9 * sn.d * cs}px "Times New Roman", Times, serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = 'rgba(0,0,0,.35)';
+        c.save(); c.font = `${2.9 * sn.d * cs}px "Times New Roman", Times, serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = 'rgba(0,0,0,.5)';
         c.fillText(ACC[this.acc], X, gy); c.restore();
       } else {
-        c.save(); c.translate(X, gy); c.fillStyle = c.strokeStyle = 'rgba(0,0,0,.35)';
+        c.save(); c.translate(X, gy); c.fillStyle = c.strokeStyle = 'rgba(0,0,0,.5)';
         noteGlyph(c, this.dur, noteRx(sn.d) * cs, noteRy(sn.d) * cs); c.restore();
       }
     } else if (this.tool === 'hl' && this.st?.moved && this.st.start) {
