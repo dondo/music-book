@@ -8,7 +8,7 @@
 // Items (all have id and p = page number):
 //   { t:'fing',  x, y, s, d }              fingering text s, centred at x,y; d = staff spacing it was sized from
 //   { t:'hl',    x0, y0, x1, y1, c, gid }  translucent highlight rectangle (one per page it crosses; gid ties them)
-//   { t:'note',  x, y, d, a?, n? }         notehead, centred at x,y; n = '16' | '8' | '2' | '1' (none = a solid quarter; no stems); a = 's' | 'f' | 'n' draws a sharp, flat or natural sign instead
+//   { t:'note',  x, y, d, a?, n? }         notehead, centred at x,y; n = '2' | '1' (an open half / whole head; none = solid; no stems); a = 's' | 'f' | 'n' draws a sharp, flat or natural sign instead
 //   { t:'erase', pts:[[x,y]...], r }       eraser stroke: white discs of radius r; the staff lines are redrawn over them
 //
 // The Move tool can drag, nudge and delete every kind of item. Moving an erase stroke moves the patch (not the music under it); deleting it brings the erased music back.
@@ -23,30 +23,17 @@ const FING_SIZE = 1.8;                      // font size, in staff spaces
 const NOTE = { rx: 0.62, ry: 0.46, rot: -0.38, grow: 1 };   // notehead half-axes in staff spaces, tilt in radians; grow = extra page units on each radius (2 more across)
 const ACC = { s: '\u266F', f: '\u266D', n: '\u266E' };    // accidental signs
 const ACC_TITLES = { o: 'Note', s: 'Sharp', f: 'Flat', n: 'Natural' };
-const DURS = [['16', 'Sixteenth'], ['8', 'Eighth'], ['4', 'Quarter'], ['2', 'Half'], ['1', 'Whole']];      // the note menu, nearest the palette first
+const DURS = [['4', 'Solid note (quarter, eighth, sixteenth)'], ['2', 'Half note (open)'], ['1', 'Whole note (open)']];      // the note menu, nearest the palette first
 const ACC_KINDS = ['s', 'f', 'n'];
-// A notehead, drawn at the origin of `c`, whose half-axes are rx, ry (page pixels). No stems: a whole and a half note are rings (the whole one
-// upright and wider), a quarter is solid, an eighth and a sixteenth are solid with one or two flags curling off the head.
+// A notehead, drawn at the origin of `c`, whose half-axes are rx, ry (page pixels): solid, or (dur '2' half, '1' whole) an open head shaped like
+// an engraved one: a ring whose slanted hole leaves thick sides and thin top and bottom; the whole one is upright and wider. No stems.
 function noteGlyph(c, dur, rx, ry) {
-  c.save();
-  if (dur === '1' || dur === '2') {
-    const lw = ry * 0.68, a = (dur === '1' ? rx * 1.28 : rx) - lw / 2, b = ry - lw / 2;
-    c.lineWidth = lw; c.beginPath(); c.ellipse(0, 0, a, b, dur === '1' ? 0 : NOTE.rot, 0, Math.PI * 2); c.stroke();
-  } else {
-    c.save(); c.rotate(NOTE.rot); c.beginPath(); c.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); c.fill(); c.restore();
-    if (dur === '8' || dur === '16') {
-      c.lineWidth = ry * 0.55; c.lineCap = 'round';
-      for (let k = 0; k < (dur === '16' ? 2 : 1); k++) {                 // (the second flag sits above the first)
-        const y0 = -ry * 0.1 - k * ry * 1.5;
-        c.beginPath(); c.moveTo(rx * 0.85, y0); c.bezierCurveTo(rx * 1.7, y0 - ry * 0.5, rx * 2.1, y0 - ry * 1.5, rx * 1.8, y0 - ry * 2.7); c.stroke();
-      }
-    }
-  }
-  c.restore();
+  const ell = (a, b, rot) => { c.moveTo(a * Math.cos(rot), a * Math.sin(rot)); c.ellipse(0, 0, a, b, rot, 0, Math.PI * 2); };
+  c.beginPath();
+  if (dur === '1') { ell(rx * 1.3, ry, 0); ell(rx * 0.5, ry * 0.78, -0.95); c.fill('evenodd'); }
+  else if (dur === '2') { ell(rx, ry, NOTE.rot); ell(rx * 0.74, ry * 0.5, NOTE.rot - 0.42); c.fill('evenodd'); }
+  else { ell(rx, ry, NOTE.rot); c.fill(); }
 }
-const noteRx = d => NOTE.rx * d + NOTE.grow, noteRy = d => NOTE.ry * d + NOTE.grow;
-const eraserR = d => (noteRx(d) + noteRy(d)) / 2;           // the eraser is one size: the same as the note dot
-const uid = () => crypto.randomUUID();
 
 // ---------- staff helpers ----------
 const stavesOn = (layout, p) => (layout.staves || []).filter(s => s.p === p);
@@ -172,19 +159,19 @@ function draw(ctx, geom, items, layout, base) {
 
 // ---------- the store for one file ----------
 class Annotations {
-  constructor(layout) { this.layout = layout; this.items = []; this.undoStack = []; this.fileId = null; this.timer = null; }
+  constructor(layout) { this.layout = layout; this.items = []; this.undoStack = []; this.redoStack = []; this.fileId = null; this.timer = null; }
 
   async load(fileId) {
     this.fileId = fileId;
     const saved = await MB.getAnnotations(fileId);
     this.items = saved?.items || [];
-    this.undoStack = [];
+    this.undoStack = []; this.redoStack = [];
   }
 
   // op = { add:[items], del:[items] }; applied by the caller, recorded here for undo and saving
   commit(op) {
     if (!op.add.length && !op.del.length) return;
-    this.undoStack.push(op);
+    this.undoStack.push(op); this.redoStack.length = 0;                  // anything new ends the chance to redo
     this._schedule();
   }
 
@@ -193,6 +180,17 @@ class Annotations {
     if (!op) return false;
     const gone = new Set(op.add.map(i => i.id));
     this.items = this.items.filter(i => !gone.has(i.id)).concat(op.del);
+    this.redoStack.push(op);
+    this._schedule();
+    return true;
+  }
+
+  redo() {
+    const op = this.redoStack.pop();
+    if (!op) return false;
+    const gone = new Set(op.del.map(i => i.id));
+    this.items = this.items.filter(i => !gone.has(i.id)).concat(op.add);
+    this.undoStack.push(op);
     this._schedule();
     return true;
   }
@@ -217,20 +215,21 @@ const ICONS = {
   move: ICON('<path d="M22 14a8 8 0 0 1-8 8"/><path d="M18 11v-1a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V9a2 2 0 0 0-2-2a2 2 0 0 0-2 2v1"/><path d="M10 9.5V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v10"/><path d="M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>'),
   close: ICON('<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/>'),
   undo: ICON('<path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />'),
+  redo: ICON('<path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />'),
   done: ICON('<path d="m5 12.5 4.5 4.5L19 7.5" />'),
   del: ICON('<path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 12.5a1.5 1.5 0 0 0 1.5 1.4h7a1.5 1.5 0 0 0 1.5-1.4L18 7" /><path d="M9 7V4.5h6V7" />'),
   pencil: ICON('<path d="M4 20l1-4.6L16.2 4.2a2.1 2.1 0 0 1 3 0l.6.6a2.1 2.1 0 0 1 0 3L8.6 19z"/><path d="m14 6.5 3.5 3.5M4 20l4.6-1"/>'),
   expand: ICON('<path d="M8.5 5.5v13l8-6.5z" fill="currentColor" stroke-width="1.2"/>'),      /* a plain triangle: points right to expand, flips to point left to collapse */
   left: ICON('<path d="M15 5 8 12l7 7"/>'), right: ICON('<path d="m9 5 7 7-7 7"/>'), up: ICON('<path d="m5 15 7-7 7 7"/>'), down: ICON('<path d="m5 9 7 7 7-7"/>'),
 };
-const FLAG = (y) => `<path d="M12.4 ${y}c3-.7 4.8-2.2 4.4-5.6" stroke-width="1.8"/>`;
-const HEAD = '<ellipse cx="8.5" cy="16" rx="5.6" ry="4.1" transform="rotate(-22 8.5 16)" fill="currentColor" stroke="none"/>';
+// SVG ellipse outline as a path (rotation in degrees), so an open head can be one evenodd path like the one drawn on the page
+const ellP = (cx, cy, a, b, deg) => { const r = deg * Math.PI / 180, dx = a * Math.cos(r), dy = a * Math.sin(r), f = n => n.toFixed(2);
+  return `M${f(cx - dx)} ${f(cy - dy)}A${a} ${b} ${deg} 1 0 ${f(cx + dx)} ${f(cy + dy)}A${a} ${b} ${deg} 1 0 ${f(cx - dx)} ${f(cy - dy)}Z`; };
+const OPEN = d => ICON(`<path d="${d}" fill="currentColor" fill-rule="evenodd" stroke="none"/>`);
 const DUR_ICONS = {
-  '1': ICON('<ellipse cx="12" cy="12" rx="8.2" ry="5.2" stroke-width="2.4"/>'),
-  '2': ICON('<ellipse cx="12" cy="12" rx="6.4" ry="4.6" transform="rotate(-22 12 12)" stroke-width="2.4"/>'),
-  '4': ICON(HEAD),
-  '8': ICON(HEAD + FLAG(15)),
-  '16': ICON(HEAD + FLAG(15) + FLAG(11.2)),
+  '4': ICON('<ellipse cx="12" cy="12" rx="6.6" ry="4.9" transform="rotate(-22 12 12)" fill="currentColor" stroke="none"/>'),
+  '2': OPEN(ellP(12, 12, 8.4, 6.2, -22) + ellP(12, 12, 6.2, 3.1, -46)),
+  '1': OPEN(ellP(12, 12, 10.6, 6.2, 0) + ellP(12, 12, 4.1, 4.8, -54)),
 };
 const ACC_BTN = { o: ICON('<ellipse cx="12" cy="12" rx="5.6" ry="4.2" transform="rotate(-22 12 12)" fill="currentColor" stroke="none"/>'), s: `<span class="acc-g">${ACC.s}</span>`, f: `<span class="acc-g">${ACC.f}</span>`, n: `<span class="acc-g">${ACC.n}</span>` };   // note tool: notehead or accidental
 // Where the bar is docked: a screen with a thick bar on the docked edge.
@@ -291,8 +290,11 @@ class Annotator {
         <button type="button" data-tool="fing" title="(F) Fingering: tap, then type 1–5, / or -" aria-label="Fingering">${ICONS.fing}${LBL('Fingering')}</button>
         <button type="button" data-tool="hl" title="(H) Highlight: drag a box (tap a highlight to remove it)" aria-label="Highlight">${ICONS.hl}${LBL('Highlight')}</button>
         <div class="ann-sub ann-colors">${COLORS.map(([n, c]) => `<button type="button" class="sw" data-color="${c}" title="${n}" style="background:${c}"></button>`).join('')}</div>
-        <button type="button" data-tool="note" class="ann-notebtn" title="(N) Add a note: tap on the staff. Tap the button again for the note value" aria-label="Note" aria-haspopup="menu"></button>
-        <button type="button" class="ann-accbtn" title="Add an accidental: tap on the staff. Tap the button again for the sign" aria-label="Accidental" aria-haspopup="menu"></button>
+        <button type="button" data-tool="note" title="(N) Add a note: tap on the staff" aria-label="Note">${ICONS.note}${LBL('Note')}</button>
+        <div class="ann-sub ann-notes" hidden>
+          <button type="button" class="ann-durbtn" title="Note shape: tap to choose" aria-label="Note shape" aria-haspopup="menu"></button>
+          <button type="button" class="ann-accbtn" title="Accidental: tap to choose, then tap on the staff" aria-label="Accidental" aria-haspopup="menu"></button>
+        </div>
         <button type="button" data-tool="erase" title="(E) Erase: drag over music (staff lines are kept)" aria-label="Erase">${ICONS.erase}${LBL('Erase')}</button>
         
         <button type="button" data-tool="move" title="(M) Move: drag an annotation, or tap to select it (then arrow keys or the arrows nudge it, Delete removes it)" aria-label="Move">${ICONS.move}${LBL('Move')}</button>
@@ -304,6 +306,7 @@ class Annotator {
       <div class="ann-group">
         <button type="button" class="ann-move" aria-label="Toolbar position" aria-haspopup="menu"></button>
         <button type="button" class="ann-undo" title="Undo ( ⌘Z )" aria-label="Undo">${ICONS.undo}${LBL('Undo')}</button>
+        <button type="button" class="ann-redo" title="Redo ( ⇧⌘Z / Ctrl+Y )" aria-label="Redo" hidden>${ICONS.redo}${LBL('Redo')}</button>
       </div>
       <div class="ann-group ann-pencil"><button type="button" class="ann-pencil-btn" aria-label="Annotate"><span class="pen">${ICONS.pencil}</span><span class="tri">${ICONS.expand}</span></button></div>
     </div>`);
@@ -328,7 +331,7 @@ class Annotator {
       const b = e.target.closest('button');
       if (!b) return;
       e.stopPropagation();
-      if (b.dataset.tool === 'note') this._noteButton('note');
+      if (b.classList.contains('ann-durbtn')) this._noteButton('note');
       else if (b.classList.contains('ann-accbtn')) this._noteButton('acc');
       else if (b.dataset.tool) this._selectTool(b.dataset.tool);
       else if (b.dataset.nudge) { if (e.detail === 0) this._nudgeBy(b.dataset.nudge, e.shiftKey); }
@@ -339,6 +342,7 @@ class Annotator {
       else if (b.classList.contains('ann-pencil-btn')) this._cyclePencil();
       else if (b.classList.contains('ann-close')) this.setOn(false);
       else if (b.classList.contains('ann-undo')) this.undo();
+      else if (b.classList.contains('ann-redo')) this.redo();
       this._refresh();
     });
     this.bar.addEventListener('pointerdown', e => {
@@ -451,7 +455,12 @@ class Annotator {
   undo() {
     this.nudgeOp = null;
     if (!this.anns || !this.anns.undo()) return;
-    this.v.paint();
+    this._refresh(); this.v.paint();
+  }
+  redo() {
+    this.nudgeOp = null;
+    if (!this.anns || !this.anns.redo()) return;
+    this._refresh(); this.v.paint();
   }
 
   // Dock the toolbar at any edge or corner (remembered between visits).
@@ -533,7 +542,7 @@ class Annotator {
   }
   // The note / accidental buttons: the first tap picks the tool and opens a menu of values beside the button; a tap on a value picks it.
   _noteButton(kind) {
-    const btn = this.bar.querySelector(kind === 'acc' ? '.ann-accbtn' : '.ann-notebtn');
+    const btn = this.bar.querySelector(kind === 'acc' ? '.ann-accbtn' : '.ann-durbtn');
     const same = !this.sub.hidden && this._subKind === kind;
     if (this.tool !== 'note') this._selectTool('note');
     this.acc = kind === 'acc' ? this.accKind : 'o';
@@ -571,7 +580,7 @@ class Annotator {
   _closeSub() {
     if (this.sub.hidden) return;
     this.sub.hidden = true;
-    for (const b of this.bar.querySelectorAll('.ann-notebtn, .ann-accbtn')) b.setAttribute('aria-expanded', 'false');
+    for (const b of this.bar.querySelectorAll('.ann-durbtn, .ann-accbtn')) b.setAttribute('aria-expanded', 'false');
     if (this._subOut) { document.removeEventListener('pointerdown', this._subOut, true); this._subOut = null; }
   }
   _closeMenu() {
@@ -600,12 +609,14 @@ class Annotator {
   _refresh() {
     for (const b of this.bar.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === this.tool ? 'true' : 'false');
     for (const b of this.bar.querySelectorAll('[data-color]')) b.setAttribute('aria-pressed', b.dataset.color === this.color ? 'true' : 'false');
-    const nb = this.bar.querySelector('.ann-notebtn'), ab = this.bar.querySelector('.ann-accbtn');       // the palette shows the current note value and accidental
-    nb.innerHTML = DUR_ICONS[this.dur] + LBL('Note'); ab.innerHTML = ACC_BTN[this.accKind] + LBL('Accidental');
+    const nb = this.bar.querySelector('.ann-durbtn'), ab = this.bar.querySelector('.ann-accbtn');       // the grey box (Note only) shows the current shape and accidental
+    nb.innerHTML = DUR_ICONS[this.dur]; ab.innerHTML = ACC_BTN[this.accKind];
+    this.bar.querySelector('.ann-notes').hidden = this.tool !== 'note';
     nb.setAttribute('aria-pressed', this.tool === 'note' && this.acc === 'o' ? 'true' : 'false');
     ab.setAttribute('aria-pressed', this.tool === 'note' && this.acc !== 'o' ? 'true' : 'false');
     this.bar.querySelector('.ann-colors').hidden = this.tool !== 'hl';
     this.bar.querySelector('.ann-undo').disabled = !this.anns?.undoStack.length;
+    this.bar.querySelector('.ann-redo').hidden = !this.anns?.redoStack.length;         // Redo shows only after an Undo, until something else is annotated
     this.bar.querySelector('.ann-nudge').hidden = !(this.tool === 'move' && this.sel);
     this.bar.querySelector('.ann-edit').hidden = !(this.sel && this.sel.length === 1 && this.sel[0].t === 'fing');      // Edit: only a selected fingering
     this.layer.classList.toggle('move', this.tool === 'move');
@@ -1138,7 +1149,7 @@ class Annotator {
     const key = this.sel[0].gid || this.sel[0].id;
     if (!this.nudgeOp || this.nudgeOp.key !== key) {                         // consecutive nudges = one undo step
       const op = { add: this.sel.slice(), del: this.sel.map(i => ({ ...i })) };
-      A.undoStack.push(op);
+      A.undoStack.push(op); A.redoStack.length = 0;
       this.nudgeOp = { key, op };
     }
     if (this.sel[0].t === 'hl') {

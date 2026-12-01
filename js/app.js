@@ -108,6 +108,9 @@ window.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z' && viewer.ann.on) {
     e.preventDefault(); viewer.annotateUndo(); return;
   }
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && viewer.ann.on && ((e.shiftKey && e.key.toLowerCase() === 'z') || (!e.shiftKey && e.key.toLowerCase() === 'y'))) {
+    e.preventDefault(); viewer.annotateRedo(); return;                      // redo: ⇧⌘Z (Mac) or Ctrl+Y / Ctrl+Shift+Z
+  }
   if (e.metaKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {   // ⌘→ / ⌘← = next / previous piece
     e.preventDefault();                                                    // (also stops browser back/forward)
     e.key === 'ArrowRight' ? viewer.nextPiece() : viewer.prevPiece();

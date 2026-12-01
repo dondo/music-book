@@ -249,6 +249,7 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-bar .ic { display: block; }
 .ann-bar button[aria-pressed=true] { background: var(--pressed); border-color: var(--pressed-line); }
 .ann-bar button:disabled { opacity: .4; }
+.ann-bar button[hidden] { display: none; }      /* (the Edit and Redo buttons come and go) */
 .ann-bar .sw { width: 32px; min-width: 32px; padding: 0; border: 3px solid transparent; }
 .ann-bar .sw[aria-pressed=true] { border-color: var(--text); background-clip: padding-box; }
 @media (max-width: 640px) { .ann-bar { gap: 5px; padding: 5px 6px; } .ann-bar button { width: 32px; min-width: 32px; height: 32px; } .ann-bar .sw { width: 28px; min-width: 28px; } .ann-group { gap: 3px; } .ann-group + .ann-group { padding-left: 5px; } }
