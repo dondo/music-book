@@ -25,6 +25,9 @@ const ACC = { s: '\u266F', f: '\u266D', n: '\u266E' };    // accidental signs
 const ACC_TITLES = { o: 'Note', s: 'Sharp', f: 'Flat', n: 'Natural' };
 const DURS = [['4', 'Solid note (quarter, eighth, sixteenth)'], ['2', 'Half note (open)'], ['1', 'Whole note (open)']];      // the note menu, nearest the palette first
 const ACC_KINDS = ['s', 'f', 'n'];
+const noteRx = d => NOTE.rx * d + NOTE.grow, noteRy = d => NOTE.ry * d + NOTE.grow;
+const eraserR = d => (noteRx(d) + noteRy(d)) / 2;           // the eraser is one size: the same as the note dot
+const uid = () => crypto.randomUUID();
 // A notehead, drawn at the origin of `c`, whose half-axes are rx, ry (page pixels): solid, or (dur '2' half, '1' whole) an open head shaped like
 // an engraved one: a ring whose slanted hole leaves thick sides and thin top and bottom; the whole one is upright and wider. No stems.
 function noteGlyph(c, dur, rx, ry) {
