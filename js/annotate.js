@@ -28,6 +28,19 @@ const ACC_KINDS = ['s', 'f', 'n'];
 const noteRx = d => NOTE.rx * d + NOTE.grow, noteRy = d => NOTE.ry * d + NOTE.grow;
 const eraserR = d => (noteRx(d) + noteRy(d)) / 2;           // the eraser is one size: the same as the note dot
 const uid = () => crypto.randomUUID();
+// The natural sign, as an engraved one: two thin stems (the left one reaching up, the right one down) joined by two slanted bars; 2.8 staff
+// spaces tall, point-symmetric about its centre. The shapes are in units of u = one staff space, relative to the centre (x, y).
+const NAT = { stems: [[-0.42, -1.4, 0.11, 2.2], [0.31, -0.8, 0.11, 2.2]], bars: [[[-0.37, -0.44], [0.37, -0.8], [0.37, -0.46], [-0.37, -0.1]], [[-0.37, 0.46], [0.37, 0.1], [0.37, 0.44], [-0.37, 0.8]]] };
+function drawNatural(c, x, y, u) {
+  c.beginPath();
+  for (const [sx, sy, w, h] of NAT.stems) c.rect(x + sx * u, y + sy * u, w * u, h * u);
+  for (const bar of NAT.bars) { bar.forEach(([px, py], i) => i ? c.lineTo(x + px * u, y + py * u) : c.moveTo(x + px * u, y + py * u)); c.closePath(); }
+  c.fill();
+}
+const natIcon = () => { const u = 7.4, f = n => (12 + n * u).toFixed(2);
+  const d = NAT.stems.map(([sx, sy, w, h]) => `M${f(sx)} ${f(sy)}h${(w * u).toFixed(2)}v${(h * u).toFixed(2)}h${(-w * u).toFixed(2)}z`).join('')
+    + NAT.bars.map(b => b.map(([px, py], i) => (i ? 'L' : 'M') + f(px) + ' ' + f(py)).join('') + 'Z').join('');
+  return ICON(`<path d="${d}" fill="currentColor" stroke="none"/>`); };
 // A notehead, drawn at the origin of `c`, whose half-axes are rx, ry (page pixels): solid, or (dur '2' half, '1' whole) an open head shaped like
 // an engraved one: a ring whose slanted hole leaves thick sides and thin top and bottom; the whole one is upright and wider. No stems.
 function noteGlyph(c, dur, rx, ry) {
@@ -139,6 +152,7 @@ function draw(ctx, geom, items, layout, base) {
     const Y = y => b.top + (y - b.y0) * S;
     ctx.fillStyle = '#000';
     for (const it of mine) if (it.t === 'note') {
+      if (it.a === 'n') { drawNatural(ctx, X(it.x), Y(it.y), it.d * S); continue; }
       if (it.a && ACC[it.a]) {
         ctx.save(); ctx.font = `${2.9 * it.d * S}px "Times New Roman", Times, serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(ACC[it.a], X(it.x), Y(it.y)); ctx.restore();
@@ -234,7 +248,7 @@ const DUR_ICONS = {
   '2': OPEN(ellP(12, 12, 8.4, 6.2, -22) + ellP(12, 12, 6.2, 3.1, -46)),
   '1': OPEN(ellP(12, 12, 10.6, 6.2, 0) + ellP(12, 12, 4.1, 4.8, -54)),
 };
-const ACC_BTN = { o: ICON('<ellipse cx="12" cy="12" rx="5.6" ry="4.2" transform="rotate(-22 12 12)" fill="currentColor" stroke="none"/>'), s: `<span class="acc-g">${ACC.s}</span>`, f: `<span class="acc-g">${ACC.f}</span>`, n: `<span class="acc-g">${ACC.n}</span>` };   // note tool: notehead or accidental
+const ACC_BTN = { o: ICON('<ellipse cx="12" cy="12" rx="5.6" ry="4.2" transform="rotate(-22 12 12)" fill="currentColor" stroke="none"/>'), s: `<span class="acc-g">${ACC.s}</span>`, f: `<span class="acc-g">${ACC.f}</span>`, n: natIcon() };   // note tool: notehead or accidental
 // Where the bar is docked: a screen with a thick bar on the docked edge.
 // Edges keep their own orientation (top and bottom horizontal, left and right vertical). A corner can be either: 'top-left' is
 // horizontal, 'top-left-v' vertical.
@@ -1238,7 +1252,9 @@ class Annotator {
       const sn = snapNote(this.layout, pt.p, pt.y);
       const vr = this.v.view.getBoundingClientRect();
       const gy = vr.top + (pt.cy - 0) + (sn.y - pt.y) * cs - lr.top;
-      if (this.acc !== 'o') {
+      if (this.acc === 'n') {
+        c.save(); c.fillStyle = 'rgba(0,0,0,.5)'; drawNatural(c, X, gy, sn.d * cs); c.restore();
+      } else if (this.acc !== 'o') {
         c.save(); c.font = `${2.9 * sn.d * cs}px "Times New Roman", Times, serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = 'rgba(0,0,0,.5)';
         c.fillText(ACC[this.acc], X, gy); c.restore();
       } else {
