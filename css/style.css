@@ -307,6 +307,15 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-dockmenu { position: absolute; z-index: 6; display: grid; grid-template-columns: repeat(3, 44px); gap: 4px; padding: 6px; border-radius: 14px;
   background: var(--float-hi); border: 1px solid var(--float-line); box-shadow: var(--float-shadow); }
 .ann-dockmenu[hidden] { display: none; }
+.ann-submenu { position: absolute; z-index: 6; display: flex; gap: 4px; padding: 6px; border-radius: 14px;
+  background: var(--float-hi); border: 1px solid var(--float-line); box-shadow: var(--float-shadow); }      /* note values / accidentals, opened beside the palette */
+.ann-submenu.col { flex-direction: column; }
+.ann-submenu.rev { flex-direction: row-reverse; }
+.ann-submenu.col.rev { flex-direction: column-reverse; }
+.ann-submenu[hidden] { display: none; }
+.ann-submenu button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-width: 0; padding: 0; border-radius: 12px; }
+.ann-submenu button[aria-pressed=true] { background: var(--pressed); border-color: var(--pressed-line); }
+.ann-submenu .acc-g { font: 24px/1 "Times New Roman", Times, serif; }
 .ann-dockmenu button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border-radius: 12px; }
 .ann-dockmenu button:disabled { opacity: .35; }
 
@@ -347,7 +356,7 @@ html.is-local::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 /* the tint swatches sit right after Highlight and the eraser sizes right after Erase, inside the tools group */
 .ann-sub { display: flex; gap: 3px; align-items: center; flex: none; padding: 0 4px; border-radius: 18px; background: var(--float-sep); }
 .ann-bar.vert .ann-sub { flex-direction: column; }
-.ann-accs .acc-g { font: 22px/1 "Times New Roman", Times, serif; }
+.ann-accbtn .acc-g { font: 22px/1 "Times New Roman", Times, serif; }
 
 
 /* docked on the right the bar grows leftwards, so the arrows are the other way round: ◂ expands, ▸ collapses */
