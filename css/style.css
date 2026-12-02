@@ -1,3 +1,4 @@
+@font-face { font-family: Leland; src: url(../vendor/leland/Leland.woff2) format('woff2'); font-display: block; }
 :root {
   --bg: #1b1d21;
   --panel: #25282e;
@@ -250,6 +251,7 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-bar .ic { display: block; }
 .ann-bar button[aria-pressed=true] { background: var(--pressed); border-color: var(--pressed-line); }
 .ann-bar button:disabled { opacity: .4; }
+.ann-bar button[hidden] { display: none; }      /* (the Edit and Redo buttons come and go) */
 .ann-bar .sw { width: 32px; min-width: 32px; padding: 0; border: 3px solid transparent; }
 .ann-bar .sw[aria-pressed=true] { border-color: var(--text); background-clip: padding-box; }
 @media (max-width: 640px) { .ann-bar { gap: 5px; padding: 5px 6px; } .ann-bar button { width: 32px; min-width: 32px; height: 32px; } .ann-bar .sw { width: 28px; min-width: 28px; } .ann-group { gap: 3px; } .ann-group + .ann-group { padding-left: 5px; } }
@@ -290,7 +292,7 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-layer.move { cursor: pointer; }            /* pointing hand: nothing selected yet */
 .ann-layer.move.selected { cursor: grab; }       /* open hand: an annotation is selected */
 .ann-layer.move.dragging { cursor: grabbing; }
-.ann-layer.fing.hint-on, .ann-layer.erasing.hint-on { cursor: none; }   /* the box drawn on the hint canvas is the cursor (only where it is drawn) */
+.ann-layer.fing.hint-on, .ann-layer.erasing.hint-on, .ann-layer.noting.hint-on { cursor: none; }   /* the box drawn on the hint canvas is the cursor (only where it is drawn) */
 .ann-layer.off.off:not(.dragging) { cursor: default; }   /* off the music: the standard arrow, whatever the tool */
 .ann-nudge .ann-del { background: #8a2b2b; border-color: #c25a5a; color: #fff; }
 
@@ -298,6 +300,7 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-bar.mode-collapsed > .ann-group:not(.ann-pencil) { display: none; }
 .ann-bar.mode-collapsed { padding: 4px; border-radius: 22px; }
 .ann-bar.mode-collapsed .ann-pencil-btn { width: 36px; padding: 0; }
+.ann-bar.mode-collapsed.mode-collapsed .ann-group.ann-pencil { padding: 0; border: 0; }      /* (the expand/pencil group now comes last in the bar: close at the start, expand triangle at the end; collapsed, it stands alone) */
 .ann-bar .lbl { display: none; }
 .ann-bar.mode-words button:has(.lbl) { width: auto; padding: 0 13px 0 10px; gap: 7px; justify-content: flex-start; }
 .ann-bar.mode-words .lbl { display: inline; font-size: 13px; white-space: nowrap; }
@@ -307,6 +310,14 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-dockmenu { position: absolute; z-index: 6; display: grid; grid-template-columns: repeat(3, 44px); gap: 4px; padding: 6px; border-radius: 14px;
   background: var(--float-hi); border: 1px solid var(--float-line); box-shadow: var(--float-shadow); }
 .ann-dockmenu[hidden] { display: none; }
+.ann-submenu { position: absolute; z-index: 6; display: flex; gap: 4px; padding: 6px; border-radius: 14px;
+  background: var(--float-hi); border: 1px solid var(--float-line); box-shadow: var(--float-shadow); }      /* note values / accidentals, opened beside the palette */
+.ann-submenu.col { flex-direction: column; }
+.ann-submenu.rev { flex-direction: row-reverse; }
+.ann-submenu.col.rev { flex-direction: column-reverse; }
+.ann-submenu[hidden] { display: none; }
+.ann-submenu button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-width: 0; padding: 0; border-radius: 12px; }
+.ann-submenu button[aria-pressed=true] { background: var(--pressed); border-color: var(--pressed-line); }
 .ann-dockmenu button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border-radius: 12px; }
 .ann-dockmenu button:disabled { opacity: .35; }
 
@@ -347,7 +358,6 @@ html.is-local::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 /* the tint swatches sit right after Highlight and the eraser sizes right after Erase, inside the tools group */
 .ann-sub { display: flex; gap: 3px; align-items: center; flex: none; padding: 0 4px; border-radius: 18px; background: var(--float-sep); }
 .ann-bar.vert .ann-sub { flex-direction: column; }
-.ann-accs .acc-g { font: 22px/1 "Times New Roman", Times, serif; }
 
 
 /* docked on the right the bar grows leftwards, so the arrows are the other way round: ◂ expands, ▸ collapses */

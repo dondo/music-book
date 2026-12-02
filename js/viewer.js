@@ -494,6 +494,7 @@ class Viewer {
 
   toggleAnnotate() { if (this.doc && this.layout && !this.busy) this.ann.setOn(!this.ann.on); }
   annotateUndo() { if (this.ann.on) this.ann.undo(); }
+  annotateRedo() { if (this.ann.on) this.ann.redo(); }
 
   // Esc goes up one level: close the fingering box, then leave annotating, then close the music.
   handleEscape() {
