@@ -95,6 +95,8 @@ body.dragging #drop-hint { display: grid; }
   display: flex; gap: 4px; z-index: 2; opacity: .35; transition: opacity .2s; }
 .zoom:focus-within { opacity: 1; }
 .zoom[hidden] { display: none; }
+#viewer:not(.annotating) .zoom { display: none; }          /* the zoom buttons belong with the annotation palette */
+.zoom button:disabled { opacity: .3; cursor: default; }
 .zoom button { height: 40px; min-width: 40px; padding: 0 10px; border-radius: 20px; font-size: 20px; line-height: 1;
   background: var(--float); border-color: var(--float-line); }
 /* headers/footers toggle: sits beside the piece title at the top of the viewer */

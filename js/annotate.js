@@ -9,7 +9,7 @@
 //   { t:'fing',  x, y, s, d }              fingering text s, centred at x,y; d = staff spacing it was sized from
 //   { t:'hl',    x0, y0, x1, y1, c, gid }  translucent highlight rectangle (one per page it crosses; gid ties them)
 //   { t:'note',  x, y, d, a?, n? }         notehead, centred at x,y; n = '2' | '1' (an open half / whole head; none = solid; no stems); a = 's' | 'f' | 'n' draws a sharp, flat or natural sign instead
-//   { t:'erase', pts:[[x,y]...], r }       eraser stroke: white discs of radius r; the staff lines are redrawn over them
+//   { t:'erase', pts:[[x,y]...], r, k? }   eraser stroke: white stamps (a notehead of value k = '4' / '2' / '1', else a disc of radius r); the staff lines are redrawn over them
 //
 // The Move tool can drag, nudge and delete every kind of item. Moving an erase stroke moves the patch (not the music under it); deleting it brings the erased music back.
 //
@@ -26,7 +26,14 @@ const ACC_TITLES = { o: 'Note', s: 'Sharp', f: 'Flat', n: 'Natural' };
 const DURS = [['4', 'Solid note (quarter, eighth, sixteenth)'], ['2', 'Half note (open)'], ['1', 'Whole note (open)']];      // the note menu, nearest the palette first
 const ACC_KINDS = ['s', 'f', 'n'];
 const noteRx = d => NOTE.rx * d + NOTE.grow, noteRy = d => NOTE.ry * d + NOTE.grow;
-const eraserR = d => (noteRx(d) + noteRy(d)) / 2;           // the eraser is one size: the same as the note dot
+// The eraser is one size: that of the selected note's head (mean of its half-width and half-height; the em is 4 staff spaces, so
+// (width + height in 1/1000 em) x d / 1000). Quarter and half notes share a head; the whole note's is a little larger.
+const HEAD_WH = { '4': [325, 265], '2': [325, 265], '1': [373, 270] };
+const HEAD_OUT = { '4': 'M0 42C0 85 31 133 112 133C216 133 325 48 325 -40C325 -99 275 -132 213 -132C116 -132 0 -50 0 42Z', '2': null,
+  '1': 'M187 -136C49 -136 0 -66 0 -1C0 64 49 134 187 134C325 134 373 64 373 -1C373 -66 325 -136 187 -136Z' };   // outer outline of each notehead
+HEAD_OUT['2'] = HEAD_OUT['4'];
+const headPath = k => HEAD_OUT[k] ? (HEAD_OUT[k + '#'] || (HEAD_OUT[k + '#'] = new Path2D(HEAD_OUT[k]))) : null;
+const eraserR = (d, dur) => { const [w, h] = HEAD_WH[dur] || HEAD_WH['4']; return (w + h) * d / 1000; };
 const uid = () => crypto.randomUUID();
 // The noteheads and accidentals are characters of the Leland music font (SMuFL; SIL Open Font License; vendor/leland/), the font MuseScore uses, so
 // they match printed music. The font's em is 4 staff spaces. For each: c = the character, w = its width and cy = its vertical centre (both in 1/1000
@@ -119,12 +126,18 @@ function draw(ctx, geom, items, layout, base) {
     for (const it of mine) if (it.t === 'erase') {
       for (const [px, py] of it.pts) {
         ctx.fillStyle = '#fff';
-        ctx.beginPath(); ctx.arc(X(px), Y(py), it.r * S, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#000';                       // put back the staff lines the disc covered
+        const hp = headPath(it.k), [hw, hh] = HEAD_WH[it.k] || [0, 0];
+        const hd = hp ? it.r * 1000 / (hw + hh) : 0;                      // staff spacing the head was sized from
+        if (hp) {                                                         // a notehead-shaped stamp, centred on the point
+          const sc = hd * S / 250, hx = hw / 2;
+          ctx.save(); ctx.translate(X(px) - hx * sc, Y(py)); ctx.scale(sc, sc); ctx.fill(hp); ctx.restore();
+        } else { ctx.beginPath(); ctx.arc(X(px), Y(py), it.r * S, 0, Math.PI * 2); ctx.fill(); }
+        const rx = hp ? hw * 2 * hd / 1000 : it.r, ry = hp ? hh * 2 * hd / 1000 : it.r;   // ellipse standing in for the stamp's outline
+        ctx.fillStyle = '#000';                       // put back the staff lines the stamp covered
         for (const st of staves) for (let k = 0; k < st.n; k++) {
           const ly = st.top + k * st.d, dy = ly - py;
-          if (Math.abs(dy) >= it.r) continue;
-          const half = Math.sqrt(it.r * it.r - dy * dy);
+          if (Math.abs(dy) >= ry) continue;
+          const half = rx * Math.sqrt(1 - (dy / ry) * (dy / ry));
           const xa = Math.max(px - half, st.x0), xb = Math.min(px + half, st.x1);
           if (xb > xa) { const th = Math.max(st.th * S, 1); ctx.fillRect(X(xa), Y(ly) - th / 2, (xb - xa) * S, th); }
         }
@@ -794,10 +807,10 @@ class Annotator {
   _eraseAt(pt) {
     const st = this.st, A = this.anns;
     const d = dAt(this.layout, pt.p, pt.y);
-    const r = eraserR(d);
+    const r = eraserR(d, this.dur);
     if (!st.cur || st.cur.p !== pt.p) {
       if (st.cur) st.op.add.push(st.cur);
-      st.cur = { id: uid(), t: 'erase', p: pt.p, pts: [], r };
+      st.cur = { id: uid(), t: 'erase', p: pt.p, pts: [], r, k: this.dur };
       A.items.push(st.cur);
     }
     const last = st.cur.pts[st.cur.pts.length - 1];
@@ -1300,8 +1313,13 @@ class Annotator {
     if (this.tool === 'fing') {                            // the pointer is a box the size of one fingering character
       this._drawFingBox(c, pt, X, Y);
     } else if (this.tool === 'erase') {
-      const r = eraserR(dAt(this.layout, pt.p, pt.y)) * cs;
-      c.lineWidth = 1.5; c.strokeStyle = 'rgba(220,40,40,.9)'; c.beginPath(); c.arc(X, Y, r, 0, Math.PI * 2); c.stroke();
+      const r = eraserR(dAt(this.layout, pt.p, pt.y), this.dur) * cs;
+      c.lineWidth = 1.5; c.strokeStyle = 'rgba(220,40,40,.9)';
+      const hp = headPath(this.dur), hw = (HEAD_WH[this.dur] || HEAD_WH['4'])[0];
+      if (hp) {                                                      // the pointer is the notehead the eraser rubs out
+        const sc = dAt(this.layout, pt.p, pt.y) * cs / 250;
+        c.save(); c.translate(X - hw / 2 * sc, Y); c.scale(sc, sc); c.lineWidth = 1.5 / sc; c.stroke(hp); c.restore();
+      } else { c.beginPath(); c.arc(X, Y, r, 0, Math.PI * 2); c.stroke(); }
     } else if (this.tool === 'note') {
       const sn = snapNote(this.layout, pt.p, pt.y);
       const vr = this.v.view.getBoundingClientRect();

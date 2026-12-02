@@ -237,14 +237,18 @@ class Viewer {
   // music is never shrunk without room for another line. Returns zooms in descending order, the first being maxZoom.
   _zoomLevels(shown, fitW, h) {
     const music = shown.map((b, i) => (b.kind === 'music' ? i : -1)).filter(i => i >= 0);
+    // most systems on any one screen when packed at zoom z (a header above the first system counts against its screen)
+    const most = z => Math.max(...packScreens(shown, fitW * z, h).map(s => s.filter(k => shown[k].kind === 'music').length));
     const levels = [this.maxZoom];
+    let have = most(this.maxZoom);
     for (let n = 2; n <= music.length; n++) {
       if (packScreens(shown, fitW * levels[levels.length - 1], h).length <= 1) break;   // everything already fits: nothing more to add
       let worst = 0;
       for (let a = 0; a + n <= music.length; a++) worst = Math.max(worst, shown[music[a + n - 1]].y1 - shown[music[a]].y0);
       const z = Math.min(this.maxZoom, h / (worst * fitW));
       if (z < MIN_ZOOM) break;
-      if (z < levels[levels.length - 1] * 0.995) levels.push(z);
+      // a smaller size is only a step if it really puts another system on a screen; otherwise + would just shrink the page
+      if (z < levels[levels.length - 1] * 0.995 && most(z) > have) { levels.push(z); have = most(z); }
     }
     return levels;
   }
@@ -270,6 +274,7 @@ class Viewer {
     this.zoomLabel.disabled = !back && this.zoom >= (this.levels ? this.levels[0] : 1) - 1e-6;   // already as large as it gets
     const lv = this.levels || [this.zoom];
     this.zoomBox.hidden = !this.layout || (lv.length < 2 && this.zoomBack == null);        // nothing to zoom to (the page already fits): no buttons
+    // (the zoom buttons are also only shown while the annotation palette is open: see `.zoom` in the CSS)
     this.root.querySelector('.zoom-in').disabled = this.zoom <= lv[lv.length - 1] + 1e-6;     // + : nothing more to add
     this.root.querySelector('.zoom-out').disabled = this.zoom >= lv[0] - 1e-6;                // − : already as big as it goes
   }
