@@ -30,25 +30,36 @@ const eraserR = d => (noteRx(d) + noteRy(d)) / 2;           // the eraser is one
 const uid = () => crypto.randomUUID();
 // The noteheads and accidentals are characters of the Leland music font (SMuFL; SIL Open Font License; vendor/leland/), the font MuseScore uses, so
 // they match printed music. The font's em is 4 staff spaces. For each: c = the character, w = its width and cy = its vertical centre (both in 1/1000
-// em, y down, 0 = the note's pitch line), used to centre it on a click and in a button.
+// em, y down, 0 = the note's pitch line), used to centre it on a click and in a button; p = the same outline as an SVG path, which is drawn
+// instead whenever the font is not available (still loading, or not cached on a device), so a mark is never blank.
 const LEL = {
-  '4': { c: '', w: 325, cy: 0 },        // solid notehead
-  '2': { c: '', w: 325, cy: 0 },        // open half-note head
-  '1': { c: '', w: 373, cy: 0 },        // open whole-note head
-  s: { c: '', w: 244, cy: 0 },          // sharp
-  f: { c: '', w: 203, cy: -139 },       // flat
-  n: { c: '', w: 171, cy: -1 },         // natural
+  '4': { c: '\uE0A4', w: 325, cy: 0, p: 'M0 42C0 85 31 133 112 133C216 133 325 48 325 -40C325 -99 275 -132 213 -132C116 -132 0 -50 0 42Z' },        // solid notehead
+  '2': { c: '\uE0A3', w: 325, cy: 0, p: 'M75 86C42 86 35 59 35 50C35 1 203 -85 250 -85C274 -85 290 -71 290 -49C290 1 121 86 75 86ZM213 -132C116 -132 0 -51 0 42C0 85 31 133 112 133C216 133 325 48 325 -40C325 -99 275 -132 213 -132Z' },        // open half-note head
+  '1': { c: '\uE0A2', w: 373, cy: 0, p: 'M195 102C167 102 148 94 135 69C122 44 104 -20 103 -47C101 -74 111 -90 135 -98C147 -102 163 -104 178 -104C206 -104 224 -98 238 -71C252 -44 270 20 270 45C270 94 236 102 195 102ZM187 -136C49 -136 0 -66 0 -1C0 64 49 134 187 134C325 134 373 64 373 -1C373 -66 325 -136 187 -136Z' },        // open whole-note head
+  s: { c: '\uE262', w: 244, cy: 0, p: 'M78 -74 167 -92V73L78 92ZM233 -105C239 -106 244 -113 244 -119V-178C244 -186 238 -192 230 -192H228L195 -185V-334H167V-179L78 -161V-302H50V-155L11 -147C5 -146 0 -139 0 -133V-75C0 -67 6 -61 14 -61H17L50 -68V97L11 105C5 106 0 113 0 119V177C0 185 6 191 14 191H17L50 184V333H78V178L167 160V301H195V154L233 147C239 146 244 139 244 133V74C244 66 238 60 230 60H228L195 67V-98Z' },        // sharp
+  f: { c: '\uE260', w: 203, cy: -139, p: 'M132 -40C132 39 91 81 33 127L36 -68C38 -77 53 -106 93 -106C129 -106 132 -72 132 -51ZM120 -155C70 -155 41 -124 36 -118L40 -439C40 -447 34 -453 26 -453H14C6 -453 0 -447 0 -439L5 162C5 170 11 176 19 176C21 176 25 175 27 174C113 131 203 49 203 -54C203 -106 179 -155 120 -155Z' },        // flat
+  n: { c: '\uE261', w: 171, cy: -1, p: 'M28 97V-67L144 -100V65ZM166 -183C164 -185 161 -186 158 -186C157 -186 155 -185 154 -185L28 -150V-325H0V170C0 178 6 183 14 183H18L144 148V323H171V-172C171 -176 169 -181 166 -183Z' },        // natural
 };
+const LELP = {};
+let lelReady = false;                                        // the font file has loaded
+// The font is added from here (not only from the stylesheet) so a stale cached stylesheet can't leave it out; marks repaint once it is there.
+const LELAND_READY = (() => {
+  try {
+    if (!window.FontFace || !document.fonts) return Promise.resolve();
+    const ff = new FontFace('Leland', "url(vendor/leland/Leland.woff2) format('woff2')", { display: 'block' });
+    document.fonts.add(ff);
+    return ff.load().then(() => { lelReady = true; }).catch(() => {});
+  } catch { return Promise.resolve(); }
+})();
 // Draws shape k centred across x, with its pitch line at y, in c's fill colour; sc = page pixels per 1/1000 em (staff spacing / 250).
 function drawLel(c, k, x, y, sc) {
   const g = LEL[k];
-  c.font = `${1000 * sc}px Leland`; c.textAlign = 'left'; c.textBaseline = 'alphabetic';
-  c.fillText(g.c, x - g.w * sc / 2, y);
+  if (lelReady) { c.font = `${1000 * sc}px Leland`; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillText(g.c, x - g.w * sc / 2, y); return; }
+  c.save(); c.translate(x - g.w * sc / 2, y); c.scale(sc, sc);
+  c.fill(LELP[k] || (LELP[k] = new Path2D(g.p)), 'evenodd'); c.restore();
 }
 // A notehead (dur '4' solid, '2' open half, '1' open whole; no stems), centred on the origin of `c`; dS = the staff spacing in pixels.
 function noteGlyph(c, dur, dS) { drawLel(c, dur, 0, 0, dS / 250); }
-// The font loads on first use; paint again once it is there (canvas text drawn earlier used a fallback font).
-const LELAND_READY = document.fonts ? document.fonts.load('100px Leland', '').catch(() => {}) : Promise.resolve();
 
 // ---------- staff helpers ----------
 const stavesOn = (layout, p) => (layout.staves || []).filter(s => s.p === p);
@@ -235,7 +246,7 @@ const ICONS = {
 };
 // Button icons use the same outlines, centred in the 24-unit icon box.
 const lelIcon = (k, sc) => { const g = LEL[k];
-  return ICON(`<text x="12" y="${(12 - g.cy * sc).toFixed(2)}" text-anchor="middle" font-family="Leland" font-size="${1000 * sc}" fill="currentColor" stroke="none">&#x${g.c.charCodeAt(0).toString(16)};</text>`); };
+  return ICON(`<path transform="translate(12 12) scale(${sc}) translate(${-g.w / 2} ${-g.cy})" d="${g.p}" fill="currentColor" fill-rule="evenodd" stroke="none"/>`); };
 const DUR_ICONS = { '4': lelIcon('4', 0.056), '2': lelIcon('2', 0.056), '1': lelIcon('1', 0.056) };
 const ACC_BTN = { o: ICON('<ellipse cx="12" cy="12" rx="5.6" ry="4.2" transform="rotate(-22 12 12)" fill="currentColor" stroke="none"/>'), s: lelIcon('s', 0.032), f: lelIcon('f', 0.032), n: lelIcon('n', 0.032) };   // note tool: notehead or accidental
 // Where the bar is docked: a screen with a thick bar on the docked edge.
