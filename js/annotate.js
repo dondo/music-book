@@ -478,6 +478,12 @@ class Annotator {
     this.bar.classList.toggle('vert', isVert(d));                   // laid out as a column (left and right edges, and vertical corners)
     this.bar.classList.toggle('side-l', isVert(d) && d.includes('left'));
     this.bar.classList.toggle('side-r', isVert(d) && d.includes('right'));
+    // Where Close (X) and the expand triangle sit. At a corner the bar grows away from the corner, so the X goes at the corner end (where the
+    // pencil was) and the triangle at the far end; along an edge the X is at the bottom (a column) or the right (a row) and the triangle at the other end.
+    const xFirst = isCorner(d) && (isVert(d) ? d.startsWith('top') : d.includes('left'));
+    this.bar.classList.toggle('x-first', xFirst);
+    const cg = this.bar.querySelector('.ann-closeg'), pg = this.bar.querySelector('.ann-pencil');
+    if (xFirst) { this.bar.prepend(cg); this.bar.append(pg); } else { this.bar.prepend(pg); this.bar.append(cg); }
     const btn = this.bar.querySelector('.ann-move');
     btn.innerHTML = dockIcon(d) + LBL('Toolbar');
     btn.title = `Toolbar position: now at the ${DOCK_NAMES[d].toLowerCase()}. Click to choose another edge or corner.`;

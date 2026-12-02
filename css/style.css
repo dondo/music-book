@@ -368,9 +368,13 @@ html.is-local::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 .ann-bar.vert.side-l .ann-pencil, .ann-bar.vert.side-l.mode-words .ann-pencil { align-items: flex-start; }
 .ann-bar.vert.side-r .ann-pencil, .ann-bar.vert.side-r.mode-words .ann-pencil { align-items: flex-end; }
 .ann-bar.vert.mode-collapsed { padding: 6px 8px; }
-/* docked top or bottom the arrows are flipped: ◂ expands, ▸ collapses (like the right edge) */
+/* in a row the arrow points the way it will move when clicked (the way the bar grows when expanding, back again when collapsing).
+   The triangle is at the left end (edge docks, right-hand corners), where the bar grows leftwards: ◂ expands, ▸ collapses */
 .ann-bar:not(.vert) .ann-pencil-btn .tri svg { transform: scaleX(-1); }
 .ann-bar:not(.vert).mode-words .ann-pencil-btn .tri svg { transform: none; }
+/* at a left-hand corner the triangle is at the right end and the bar grows rightwards: ▸ expands, ◂ collapses */
+.ann-bar:not(.vert).x-first .ann-pencil-btn .tri svg { transform: none; }
+.ann-bar:not(.vert).x-first.mode-words .ann-pencil-btn .tri svg { transform: scaleX(-1); }
 
 /* closed: the original pen; open: the expand/collapse triangle */
 .ann-pencil-btn span { display: inline-flex; }
