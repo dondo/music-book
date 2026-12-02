@@ -304,7 +304,7 @@ class Annotator {
         </div>
         <button type="button" data-tool="erase" title="(E) Erase: drag over music (staff lines are kept)" aria-label="Erase">${ICONS.erase}${LBL('Erase')}</button>
         
-        <button type="button" data-tool="move" title="(M) Move: drag an annotation, or tap to select it (then arrow keys or the arrows nudge it, Delete removes it)" aria-label="Move">${ICONS.move}${LBL('Move')}</button>
+        <button type="button" data-tool="move" title="(M) Move: drag an annotation, or tap to select it (then arrow keys or the arrows nudge it, Delete removes it; drag the handles of a selected highlight to resize it)" aria-label="Move">${ICONS.move}${LBL('Move')}</button>
       </div>
       <div class="ann-group ann-nudge" hidden>
         <button type="button" class="ann-edit" title="Edit the fingering" aria-label="Edit" hidden>${ICONS.pencil}${LBL('Edit')}</button>
@@ -697,7 +697,15 @@ class Annotator {
   _move(e) {
     const pt = this._point(e);
     const st = this.st;
-    if (!st || st.id !== e.pointerId) { this._showHint(e, pt); return; }
+    if (!st || st.id !== e.pointerId) {
+      let cur = '';                                            // over a resize handle of the selected highlight: a resize cursor
+      if (this.tool === 'move' && this.sel) {
+        const vr = this.v.view.getBoundingClientRect(), h = this._handleAt(e.clientX - vr.left, e.clientY - vr.top);
+        if (h) cur = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' }[h.k];
+      }
+      this.layer.style.cursor = cur;
+      this._showHint(e, pt); return;
+    }
     if (st.start && pt && Math.hypot(pt.cx - st.start.cx, pt.cy - st.start.cy) > 6) st.moved = true;
     if (!st.start && pt) st.start = pt;
     if (pt) st.last = pt;
@@ -1084,6 +1092,7 @@ class Annotator {
       else c.rect(x0, y0, x1 - x0, y1 - y0);
       c.stroke();
       c.setLineDash([]);
+      if (sel && it.t === 'hl') continue;                    // (a selected highlight gets resize handles on its whole box, below)
       // badge: a small "move" cross on the top-right corner
       const bx = x1, by = y0, br = 8;
       c.fillStyle = sel ? '#00b7ff' : '#ff9f1a';
@@ -1095,6 +1104,29 @@ class Annotator {
         for (const [hx, hy] of [[x0, y0], [x1, y1], [x0, y1]]) c.fillRect(hx - 3, hy - 3, 6, 6);
       }
     }
+    if (this.sel && this.sel[0].t === 'hl') {                // resize handles: corners and edge midpoints of the whole box
+      let u = null;
+      for (const it of this.sel) { const f = this._frameOf(it); if (f) u = u ? { x0: Math.min(u.x0, f.x0), y0: Math.min(u.y0, f.y0), x1: Math.max(u.x1, f.x1), y1: Math.max(u.y1, f.y1) } : f; }
+      if (u) {
+        c.fillStyle = '#fff'; c.strokeStyle = '#00b7ff'; c.lineWidth = 2;
+        for (const [, hx, hy] of this._hlHandles(u)) { c.beginPath(); c.rect(hx - 5, hy - 5, 10, 10); c.fill(); c.stroke(); }
+      }
+    }
+  }
+
+  // Resize handles of a selected highlight: the four corners and four edge midpoints of its (whole) box, in view pixels.
+  _hlHandles(r) {
+    const mx = (r.x0 + r.x1) / 2, my = (r.y0 + r.y1) / 2;
+    return [['nw', r.x0, r.y0], ['n', mx, r.y0], ['ne', r.x1, r.y0], ['e', r.x1, my], ['se', r.x1, r.y1], ['s', mx, r.y1], ['sw', r.x0, r.y1], ['w', r.x0, my]];
+  }
+  // The handle (if any) of the selected highlight under view point (px, py); the grab area shrinks on a very small box so its middle stays grabbable.
+  _handleAt(px, py) {
+    if (!this.sel || this.sel[0].t !== 'hl') return null;
+    const r = this._hlScreenRect(this.sel);
+    if (!r) return null;
+    let best = null, bd = Math.max(7, Math.min(16, Math.min(r.x1 - r.x0, r.y1 - r.y0) / 3));
+    for (const [k, x, y] of this._hlHandles(r)) { const d = Math.hypot(px - x, py - y); if (d <= bd) { bd = d; best = k; } }
+    return best ? { k: best, r } : null;
   }
 
   // The topmost movable item at a point. Fingerings and notes win over highlights underneath. A highlight that
@@ -1113,11 +1145,17 @@ class Annotator {
 
   _grab(e, pt) {
     const st = this.st;
+    const vr = this.v.view.getBoundingClientRect();
+    const sx = e.clientX - vr.left, sy = e.clientY - vr.top;
+    const hd = this._handleAt(sx, sy);                       // a handle of the selected highlight: resize it
+    if (hd) {
+      st.drag = { items: this.sel, snaps: this.sel.map(i => ({ ...i })), sx, sy, rect0: hd.r, handle: hd.k, moved: false };
+      this._clearHint();
+      return;
+    }
     const hit = pt ? this._hit(pt) : null;
     if (!hit) { this.sel = null; this._refresh(); return; }
     this.sel = hit;
-    const vr = this.v.view.getBoundingClientRect();
-    const sx = e.clientX - vr.left, sy = e.clientY - vr.top;
     const scr = hit[0].t === 'hl' ? null : this._screenOf(hit[0]);
     st.drag = { items: hit, snaps: hit.map(i => ({ ...i, pts: i.pts ? i.pts.map(q => q.slice()) : undefined })), sx, sy,
       ox: scr ? scr.cx - sx : 0, oy: scr ? scr.cy - sy : 0,          // grab offset, in screen px
@@ -1131,7 +1169,16 @@ class Annotator {
   _dragTo(e) {
     const d = this.st.drag, vr = this.v.view.getBoundingClientRect();
     const px = e.clientX - vr.left, py = e.clientY - vr.top;
-    if (d.items[0].t === 'hl') {                             // highlights keep their size
+    if (d.handle) {                                          // resizing a highlight: the grabbed side(s) follow the pointer
+      const r = d.rect0, k = d.handle, dx = px - d.sx, dy = py - d.sy, MIN = 8;
+      let { x0, x1, y0, y1 } = r;
+      if (k.includes('w')) x0 = Math.min(r.x0 + dx, x1 - MIN);
+      if (k.includes('e')) x1 = Math.max(r.x1 + dx, x0 + MIN);
+      if (k.includes('n')) y0 = Math.min(r.y0 + dy, y1 - MIN);
+      if (k.includes('s')) y1 = Math.max(r.y1 + dy, y0 + MIN);
+      d.items = this._hlMoveTo(d.items, { x0: Math.max(0, x0), x1: Math.min(vr.width, x1), y0: Math.max(0, y0), y1: Math.min(vr.height, y1) });
+      this.sel = d.items;
+    } else if (d.items[0].t === 'hl') {                      // highlights keep their size
       if (!d.rect0) return;
       const dx = px - d.sx, dy = py - d.sy, r = d.rect0;
       d.items = this._hlMoveTo(d.items, { x0: r.x0 + dx, x1: r.x1 + dx, y0: r.y0 + dy, y1: r.y1 + dy });
