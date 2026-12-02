@@ -9,7 +9,7 @@
 //   { t:'fing',  x, y, s, d }              fingering text s, centred at x,y; d = staff spacing it was sized from
 //   { t:'hl',    x0, y0, x1, y1, c, gid }  translucent highlight rectangle (one per page it crosses; gid ties them)
 //   { t:'note',  x, y, d, a?, n? }         notehead, centred at x,y; n = '2' | '1' (an open half / whole head; none = solid; no stems); a = 's' | 'f' | 'n' draws a sharp, flat or natural sign instead
-//   { t:'erase', pts:[[x,y]...], r, k? }   eraser stroke: white stamps (a notehead of value k = '4' / '2' / '1', else a disc of radius r); the staff lines are redrawn over them
+//   { t:'erase', pts:[[x,y]], r, rows, rh, ln, sm }   a notehead or accidental rubbed out: its exact pixels as row runs (page units, rh tall), plus the staff/ledger-line pieces and stem to put back (older files: strokes of stamps, or a hull)
 //
 // The Move tool can drag, nudge and delete every kind of item. Moving an erase stroke moves the patch (not the music under it); deleting it brings the erased music back.
 //
@@ -99,6 +99,66 @@ function snapNote(layout, p, y) {
   return { y: s.top + Math.round((y - s.top) / (s.d / 2)) * (s.d / 2), d: s.d };
 }
 
+// ---------- picture helpers for the eraser ----------
+let headCtx = null, fatCtx = null;
+const ERASER_SIDE = 1.3;                                      // the eraser is a square this many staff spaces wide: just covers a quarter note
+// Connected pieces of a 0/1 picture: { lab: Int32Array (piece number or -1), list: [{ idx, x0, x1, y0, y1 }] }
+function components(src, w, h, eight) {
+  const lab = new Int32Array(w * h).fill(-1), list = [];
+  for (let i0 = 0; i0 < w * h; i0++) {
+    if (!src[i0] || lab[i0] >= 0) continue;
+    const id = list.length, idx = [], stack = [i0];
+    lab[i0] = id;
+    let x0 = w, x1 = 0, y0 = h, y1 = 0;
+    while (stack.length) {
+      const i = stack.pop(), x = i % w, y = (i / w) | 0;
+      idx.push(i); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if ((!dx && !dy) || (!eight && dx && dy)) continue;
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx;
+        if (src[j] && lab[j] < 0) { lab[j] = id; stack.push(j); }
+      }
+    }
+    list.push({ idx, x0, x1, y0, y1 });
+  }
+  return { lab, list };
+}
+// What is left of an ink picture when everything thinner than a notehead (staff lines, stems, barlines, flags) is taken away; small
+// enclosed pockets are filled first so open heads count as solid.
+function headMask(ink, w, h, ds) {
+  const seen = new Uint8Array(w * h), fill = new Uint8Array(w * h), maxHole = 0.9 * ds * ds;
+  for (let i0 = 0; i0 < w * h; i0++) {
+    if (ink[i0] || seen[i0]) continue;
+    const comp = [i0], stack = [i0]; seen[i0] = 1;
+    let edge = false;
+    while (stack.length) {
+      const i = stack.pop(), x = i % w, y = (i / w) | 0;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) edge = true;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) if (j >= 0 && !ink[j] && !seen[j]) { seen[j] = 1; stack.push(j); comp.push(j); }
+    }
+    if (!edge && comp.length <= maxHole) for (const j of comp) fill[j] = 1;
+  }
+  let img = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) img[i] = ink[i] || fill[i] ? 1 : 0;
+  const re = Math.max(1, Math.round(0.2 * ds));
+  const pass = (src, horiz, min) => {
+    const out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let v = min ? 1 : 0;
+      for (let k = -re; k <= re; k++) {
+        const xx = horiz ? x + k : x, yy = horiz ? y : y + k;
+        const q = xx < 0 || yy < 0 || xx >= w || yy >= h ? 0 : src[yy * w + xx];
+        if (min) { if (!q) { v = 0; break; } } else if (q) { v = 1; break; }
+      }
+      out[y * w + x] = v;
+    }
+    return out;
+  };
+  return pass(pass(pass(pass(img, true, true), false, true), true, false), false, false);
+}
+
 function fingBox(it) {
   const fs = FING_SIZE * it.d;
   const w = Math.max(it.s.length * 0.62 * fs, fs * 0.8) + 0.3 * fs, h = fs * 1.1;
@@ -110,6 +170,53 @@ const circleHitsBox = (px, py, r, b) => {
 };
 
 // ---------- drawing ----------
+// A drag of the eraser is one item: the path of the pointer (`pts`) and half the square's side (`sw`, page units). Everything the square swept over
+// goes white; the staff lines it crossed are copied back from a clean bit of the same line (barlines, clef and key come back in draw()).
+function drawSweep(ctx, it, b, S, X, Y, staves, base) {
+  const h = it.sw * S, pts = it.pts, segs = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], c = pts[Math.min(i + 1, pts.length - 1)];
+    const sq = q => [[X(q[0]) - h, Y(q[1]) - h], [X(q[0]) + h, Y(q[1]) - h], [X(q[0]) + h, Y(q[1]) + h], [X(q[0]) - h, Y(q[1]) + h]];
+    const P = sq(a).concat(sq(c)).sort((m, n) => m[0] - n[0] || m[1] - n[1]), cr = (o, p2, q) => (p2[0] - o[0]) * (q[1] - o[1]) - (p2[1] - o[1]) * (q[0] - o[0]);
+    const lo = [], up = [];                                            // convex hull of the two squares: the area swept between them
+    for (const q of P) { while (lo.length > 1 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+    for (const q of P.slice().reverse()) { while (up.length > 1 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+    segs.push({ hull: lo.slice(0, -1).concat(up.slice(0, -1)), x0: Math.min(X(a[0]), X(c[0])) - h, x1: Math.max(X(a[0]), X(c[0])) + h, y0: Math.min(Y(a[1]), Y(c[1])) - h, y1: Math.max(Y(a[1]), Y(c[1])) + h });
+  }
+  ctx.fillStyle = '#fff'; ctx.beginPath();
+  for (const sg of segs) { sg.hull.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); }
+  ctx.fill();
+  let ux0 = 1e9, ux1 = -1e9;
+  for (const sg of segs) { ux0 = Math.min(ux0, sg.x0); ux1 = Math.max(ux1, sg.x1); }
+  for (const st of staves) for (let k = 0; k < st.n; k++) {
+    const yc = Y(st.top + k * st.d), t1 = Math.max(st.th * S, 1), thd = t1 + 3, top = Math.floor(yc - thd / 2), hh = Math.ceil(thd);
+    const hit = segs.filter(sg => sg.y1 >= yc - thd && sg.y0 <= yc + thd);
+    if (!hit.length) continue;
+    let src = -1;                                                      // a clean column of the line just outside what was swept
+    if (base) {
+      const xa = Math.max(0, Math.floor(ux0) - 60), xb = Math.min(base.width, Math.ceil(ux1) + 60), wd = xb - xa;
+      if (wd > 4 && top - 2 >= 0 && top + hh + 2 <= base.height) {
+        let d; try { d = base.getContext('2d').getImageData(xa, top - 2, wd, hh + 4).data; } catch { d = null; }
+        if (d) {
+          const lum = (x, r) => { const o = (r * wd + x) * 4; return d[o + 3] > 40 ? d[o] * 0.299 + d[o + 1] * 0.587 + d[o + 2] * 0.114 : 255; };
+          const ok = x => { for (const r of [0, 1, hh + 2, hh + 3]) if (lum(x, r) < 235) return false; let dark = 0; for (let r = 2; r < hh + 2; r++) if (lum(x, r) < 140) dark++; return dark >= Math.max(1, Math.floor(t1 * 0.7)); };
+          for (let o = 0; o < 60 && src < 0; o++) {
+            const l = Math.floor(ux0) - xa - 1 - o, r = Math.ceil(ux1) - xa + o;
+            if (l >= 0 && l < wd && ok(l)) src = xa + l; else if (r >= 0 && r < wd && ok(r)) src = xa + r;
+          }
+        }
+      }
+    }
+    const xl = X(st.x0), xr = X(st.x1);
+    ctx.save(); ctx.globalCompositeOperation = 'darken'; ctx.fillStyle = '#000';
+    for (const sg of hit) {
+      const a = Math.max(sg.x0, xl), c = Math.min(sg.x1, xr);
+      if (c <= a) continue;
+      if (src >= 0) ctx.drawImage(base, src, top, 1, hh, a, top, c - a, hh); else ctx.fillRect(a, yc - t1 / 2, c - a, t1);
+    }
+    ctx.restore();
+  }
+}
 // geom = { blocks:[{ p, y0, y1, top, h }], x0, S, dpr }; top/h are device pixels on the canvas, S = device px per page unit.
 function draw(ctx, geom, items, layout, base) {
   if (!items.length) return;
@@ -124,8 +231,55 @@ function draw(ctx, geom, items, layout, base) {
     ctx.beginPath(); ctx.rect(0, b.top, ctx.canvas.width, b.h); ctx.clip();
     const staves = stavesOn(layout, b.p);
     for (const it of mine) if (it.t === 'erase') {
+      if (it.sw) { drawSweep(ctx, it, b, S, X, Y, staves, base); continue; }
       for (const [px, py] of it.pts) {
         ctx.fillStyle = '#fff';
+        if (it.rows) {                                                    // the exact pixels of a notehead or accidental that was rubbed out
+          ctx.fillStyle = '#fff'; ctx.beginPath();
+          const rhh = it.rh * S + 0.3;
+          for (const [ry, xa, xb] of it.rows) ctx.rect(X(xa), Y(ry), (xb - xa) * S, rhh);
+          ctx.fill();
+          ctx.fillStyle = '#000';
+          for (const [ly, xa, xb, th, sx] of it.ln || []) {                // staff and ledger lines back, copied from a clean bit beside the gap
+            const t1 = Math.max(th * S, 1), thd = t1 + 3, yc = Y(ly), top = Math.floor(yc - thd / 2), hh2 = Math.ceil(thd);
+            if (base && sx != null) {
+              ctx.save(); ctx.globalCompositeOperation = 'darken';           // (so the line's white margins never lighten a head next to the gap)
+              ctx.drawImage(base, Math.round(X(sx)), top, 1, hh2, X(xa), top, (xb - xa) * S, hh2);
+              ctx.restore();
+            }
+            else ctx.fillRect(X(xa), yc - t1 / 2, (xb - xa) * S, t1);
+          }
+          if (base) for (const [xa, xb, ya, yb, yr] of it.sm || []) {     // the stem back: a clean row of it, from just beyond the gap, stretched across
+            const sx = Math.floor(X(xa)), sw = Math.max(1, Math.ceil(X(xb)) - sx), sy = Math.floor(Y(ya)), sh = Math.ceil(Y(yb)) - sy;
+            if (sh <= 0) continue;
+            ctx.save(); ctx.globalCompositeOperation = 'darken';            // (so its faint edge pixels don't lighten a staff line crossing it)
+            ctx.drawImage(base, sx, Math.floor(Y(yr)), sw, 1, sx, sy, sw, sh);
+            ctx.restore();
+          }
+          continue;
+        }
+        if (it.hull) {                                                    // the exact outline of a notehead that was rubbed out (offsets from the point)
+          ctx.beginPath();
+          it.hull.forEach(([ox, oy], i) => (i ? ctx.lineTo(X(px + ox), Y(py + oy)) : ctx.moveTo(X(px + ox), Y(py + oy))));
+          ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#000';
+          for (const st of staves) for (let k = 0; k < st.n; k++) {         // staff lines back where the outline covered them
+            const dy = st.top + k * st.d - py;
+            let lo = Infinity, hi = -Infinity;
+            for (let i = 0; i < it.hull.length; i++) {
+              const [ax, ay] = it.hull[i], [bx, by] = it.hull[(i + 1) % it.hull.length];
+              if ((ay - dy) * (by - dy) > 0 || ay === by) continue;
+              const x = ax + (bx - ax) * (dy - ay) / (by - ay);
+              if (x < lo) lo = x; if (x > hi) hi = x;
+            }
+            const xa = Math.max(px + lo, st.x0), xb = Math.min(px + hi, st.x1);
+            if (xb <= xa) continue;
+            const th = Math.max(st.th * S, 2) + 3, yc = Y(st.top + k * st.d), x0d = X(xa), sx = Math.floor(x0d) - 3;
+            if (base && sx >= 0) ctx.drawImage(base, sx, Math.floor(yc - th / 2), 1, Math.ceil(th), x0d, Math.floor(yc - th / 2), (xb - xa) * S, Math.ceil(th));   // the line itself, stretched across from just outside
+            else ctx.fillRect(x0d, yc - 0.5, (xb - xa) * S, 1);
+          }
+          continue;
+        }
         const hp = headPath(it.k), [hw, hh] = HEAD_WH[it.k] || [0, 0];
         const hd = hp ? it.r * 1000 / (hw + hh) : 0;                      // staff spacing the head was sized from
         if (hp) {                                                         // a notehead-shaped stamp, centred on the point
@@ -337,7 +491,7 @@ class Annotator {
       <div class="ann-group">
         <button type="button" class="ann-move" aria-label="Toolbar position" aria-haspopup="menu"></button>
         <button type="button" class="ann-undo" title="Undo ( ⌘Z )" aria-label="Undo">${ICONS.undo}${LBL('Undo')}</button>
-        <button type="button" class="ann-redo" title="Redo ( ⇧⌘Z / Ctrl+Y )" aria-label="Redo" hidden>${ICONS.redo}${LBL('Redo')}</button>
+        <button type="button" class="ann-redo" title="Redo ( ⇧⌘Z / Ctrl+Y )" aria-label="Redo" disabled>${ICONS.redo}${LBL('Redo')}</button>
       </div>
       <div class="ann-group ann-pencil"><button type="button" class="ann-pencil-btn" aria-label="Annotate"><span class="pen">${ICONS.pencil}</span><span class="tri">${ICONS.expand}</span></button></div>
     </div>`);
@@ -401,7 +555,7 @@ class Annotator {
     this.menu.addEventListener('click', e => {
       const b = e.target.closest('[data-dock]');
       e.stopPropagation();
-      if (b) { this._setDock(b.dataset.dock); this._fillMenu(); }
+      if (b) { this._setDock(b.dataset.dock); this._closeMenu(); }
     });
     try { const m = localStorage.getItem('mb-ann-mode'); this.lastOpen = m === 'icons' ? 'icons' : 'words'; } catch { this.lastOpen = 'words'; }
 
@@ -653,7 +807,7 @@ class Annotator {
     ab.setAttribute('aria-pressed', this.tool === 'note' && this.acc !== 'o' ? 'true' : 'false');
     this.bar.querySelector('.ann-colors').hidden = this.tool !== 'hl';
     this.bar.querySelector('.ann-undo').disabled = !this.anns?.undoStack.length;
-    this.bar.querySelector('.ann-redo').hidden = !this.anns?.redoStack.length;         // Redo shows only after an Undo, until something else is annotated
+    this.bar.querySelector('.ann-redo').disabled = !this.anns?.redoStack.length;         // Redo always keeps its place (dimmed) so Undo never moves; it enables after an Undo
     this.bar.querySelector('.ann-nudge').hidden = !(this.tool === 'move' && this.sel);
     this.bar.querySelector('.ann-edit').hidden = !(this.sel && this.sel.length === 1 && this.sel[0].t === 'fing');      // Edit: only a selected fingering
     this.layer.classList.toggle('move', this.tool === 'move');
@@ -777,13 +931,14 @@ class Annotator {
       const dbl = one && this._tap && this._tap.id === one.id && Date.now() - this._tap.t < 450;
       this._tap = one && !dbl ? { id: one.id, t: Date.now() } : null;
       if (dbl && pt) { this._tap = null; this._openPop(pt); }                                  // double-tap a fingering: edit its number
-      else if (st.drag && st.moved) { op.add = st.drag.items.slice(); op.del = st.drag.snaps; }   // same ids: undo puts the old copies back
+      else if (st.drag && st.moved && !st.drag.fixed) { op.add = st.drag.items.slice(); op.del = st.drag.snaps; }   // same ids: undo puts the old copies back
       else if (!st.drag) this.sel = null;                                                   // tapped empty space
     }
     A.commit(op);
     this._refresh();
     this._clearHint();
     this.v.paint();
+    if (tool === 'erase' && pt && pt.p != null) this._showHint(e, pt);      // the eraser square stays under the pointer
   }
 
   _cancel(e) {
@@ -806,23 +961,422 @@ class Annotator {
   // ----- erase -----
   _eraseAt(pt) {
     const st = this.st, A = this.anns;
-    const d = dAt(this.layout, pt.p, pt.y);
-    const r = eraserR(d, this.dur);
-    if (!st.cur || st.cur.p !== pt.p) {
-      if (st.cur) st.op.add.push(st.cur);
-      st.cur = { id: uid(), t: 'erase', p: pt.p, pts: [], r, k: this.dur };
-      A.items.push(st.cur);
+    const first = !st.prev;
+    if (!first && !st.moved) return;                         // a wobble during a tap changes nothing
+    const side = ERASER_SIDE * dAt(this.layout, pt.p, pt.y);
+    const from = st.prev && st.prev.p === pt.p ? st.prev : null;
+    st.prev = pt;
+    const R1 = v => Math.round(v * 10) / 10;
+    if (first) {                                              // a tap: the one note or accidental it covers
+      const wiped = this._wipeNotes(pt, side / 2);
+      st.tapAdded = [];
+      if (!wiped) {
+        const found = this._symbolsAt(pt, 0.5, true);
+        for (const it of found) { A.items.push(it); st.op.add.push(it); st.tapAdded.push(it); }
+        if (found.length) this.v.paint();
+      }
+      this._paintSoon();
+      return;
     }
-    const last = st.cur.pts[st.cur.pts.length - 1];
-    if (last && Math.hypot(pt.x - last[0], pt.y - last[1]) < 0.25 * st.cur.r) return;
-    st.cur.pts.push([pt.x, pt.y]);
-    // wipe away any note or fingering of mine under the eraser
-    for (const it of A.items.filter(i => i.p === pt.p && (i.t === 'note' || i.t === 'fing'))) {
-      const hit = it.t === 'note' ? Math.hypot(it.x - pt.x, it.y - pt.y) < st.cur.r + 0.6 * it.d
-        : circleHitsBox(pt.x, pt.y, st.cur.r, fingBox(it));
-      if (hit) { A.items = A.items.filter(i => i !== it); st.op.del.push(it); }
+    // a drag: one item holding the whole path; whatever the square sweeps over goes (my own notes and fingerings too)
+    let sw = st.sweep;
+    if (!sw || sw.p !== pt.p) {
+      if (st.tapAdded && st.tapAdded.length) {                // the press already took a note: the sweep covers that spot, so it becomes part of it
+        const gone = new Set(st.tapAdded);
+        A.items = A.items.filter(i => !gone.has(i)); st.op.add = st.op.add.filter(i => !gone.has(i)); st.tapAdded = [];
+      }
+      sw = st.sweep = { id: uid(), t: 'erase', p: pt.p, pts: [], r: R1(side / 2), sw: R1(side / 2) * 1 };
+      A.items.push(sw); st.op.add.push(sw);
+      if (st.start && st.start.p === pt.p) sw.pts.push([R1(st.start.x), R1(st.start.y)]);
+    }
+    const step = 0.2 * side, last = sw.pts[sw.pts.length - 1];
+    let n = 1;
+    if (last) n = Math.max(1, Math.ceil(Math.hypot(pt.x - last[0], pt.y - last[1]) / step));
+    for (let i = 1; i <= n; i++) {                            // (fast drags are filled in so nothing the square passed over is missed)
+      const x = last ? last[0] + (pt.x - last[0]) * i / n : pt.x, y = last ? last[1] + (pt.y - last[1]) * i / n : pt.y;
+      sw.pts.push([R1(x), R1(y)]);
+      this._wipeNotes({ p: pt.p, x, y }, side / 2);
     }
     this._paintSoon();
+  }
+
+  // wipe away any note or fingering of mine under the eraser square (half-side h); true if there was one
+  _wipeNotes(pt, h) {
+    const st = this.st, A = this.anns;
+    let any = false;
+    for (const it of A.items.filter(i => i.p === pt.p && (i.t === 'note' || i.t === 'fing'))) {
+      let hit;
+      if (it.t === 'note') hit = Math.abs(it.x - pt.x) < h + 0.35 * it.d && Math.abs(it.y - pt.y) < h + 0.35 * it.d;
+      else { const b = fingBox(it); hit = b.x0 < pt.x + h && b.x1 > pt.x - h && b.y0 < pt.y + h && b.y1 > pt.y - h; }
+      if (hit) { A.items = A.items.filter(i => i !== it); st.op.del.push(it); any = true; }
+    }
+    return any;
+  }
+
+  // The printed noteheads and accidentals the eraser square covers (at least `rule` of them, by area; `single` = only the best one).
+  // Works on the pixels of the music as it looks now (so what is already gone doesn't count): staff lines and stems are thinner than a
+  // notehead and fall away in a morphological opening, the blobs left are heads (touching chord heads are cut apart on the pitch grid);
+  // an accidental is a compact tall shape that has a straight vertical stroke and no head in it, once the staff lines are taken out.
+  // Each hit becomes an erase item that holds the exact pixels of the symbol (as page-space row runs), plus the bits of staff line,
+  // ledger line and stem that must be put back where the symbol covered them.
+  _symbolsAt(pt, rule, single) {
+    const g = this.v.geom, view = this.v.view, baseCv = this.v.base;
+    if (!g || !view) return [];
+    const b = g.blocks.find(k => k.p === pt.p && pt.y >= k.y0 && pt.y <= k.y1);
+    if (!b) return [];
+    const S = g.S, d = dAt(this.layout, pt.p, pt.y), ds = d * S;
+    const cx = (pt.x - g.x0) * S, cy = b.top + (pt.y - b.y0) * S;
+    const hs = ERASER_SIDE * ds / 2;                          // half the eraser's side, device px
+    {                                                         // quick look first: nothing but staff lines under the square means nothing to remove
+      const qx0 = Math.max(0, Math.floor(cx - hs - 0.3 * ds)), qx1 = Math.min(view.width, Math.ceil(cx + hs + 0.3 * ds));
+      const qy0 = Math.max(Math.floor(b.top), Math.floor(cy - hs - 0.3 * ds)), qy1 = Math.min(Math.ceil(b.top + b.h), view.height, Math.ceil(cy + hs + 0.3 * ds));
+      if (qx1 - qx0 > 2 && qy1 - qy0 > 2) {
+        let qd; try { qd = view.getContext('2d').getImageData(qx0, qy0, qx1 - qx0, qy1 - qy0).data; } catch { qd = null; }
+        if (qd) {
+          const ys = [], qs = staffAt(this.layout, pt.p, pt.y);
+          const qth = qs ? Math.max(qs.th * S, 1) / 2 + 1.5 : 2;
+          for (const s2 of stavesOn(this.layout, pt.p)) for (let k = -8; k < s2.n + 8; k++) ys.push(b.top + (s2.top + k * s2.d - b.y0) * S);
+          let dark = 0;
+          for (let yy = qy0; yy < qy1 && dark < 12; yy++) {
+            if (ys.some(l => Math.abs(l - yy - 0.5) <= qth)) continue;
+            for (let xx = qx0; xx < qx1; xx++) { const o = ((yy - qy0) * (qx1 - qx0) + (xx - qx0)) * 4; if (qd[o + 3] > 40 && qd[o] * 0.299 + qd[o + 1] * 0.587 + qd[o + 2] * 0.114 < 150) dark++; }
+          }
+          if (dark < 12) return [];
+        }
+      }
+    }
+    const reach = Math.ceil(hs + 2.6 * ds);
+    const x0 = Math.max(0, Math.floor(cx - reach)), x1 = Math.min(view.width, Math.ceil(cx + reach));
+    const y0 = Math.max(Math.floor(b.top), Math.floor(cy - reach)), y1 = Math.min(Math.ceil(b.top + b.h), view.height, Math.ceil(cy + reach));
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 8 || h < 8) return [];
+    let px, bpx = null;
+    try { px = view.getContext('2d').getImageData(x0, y0, w, h).data; } catch { return []; }
+    try { if (baseCv) bpx = baseCv.getContext('2d').getImageData(x0, y0, w, h).data; } catch {}
+    const N = w * h, lum = new Uint8Array(N), ink = new Uint8Array(N), nw = new Uint8Array(N), fr = new Uint8Array(N), bnw = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      const l = px[i * 4 + 3] > 40 ? Math.round(px[i * 4] * 0.299 + px[i * 4 + 1] * 0.587 + px[i * 4 + 2] * 0.114) : 255;
+      lum[i] = l; ink[i] = l < 150 ? 1 : 0; nw[i] = l < 240 ? 1 : 0; fr[i] = l < 252 ? 1 : 0;
+      if (bpx) bnw[i] = bpx[i * 4 + 3] > 40 && bpx[i * 4] * 0.299 + bpx[i * 4 + 1] * 0.587 + bpx[i * 4 + 2] * 0.114 < 240 ? 1 : 0; else bnw[i] = nw[i];
+    }
+    const edge = c => c.x0 === 0 || c.y0 === 0 || c.x1 === w - 1 || c.y1 === h - 1;      // cut by the window
+    const stf = staffAt(this.layout, pt.p, pt.y);
+    const cands = [];
+    // A solid head under the pointer, found by laying the real head outline on the pitch grid (so a head with a stem, beam, flag or a
+    // chord neighbour is still found): the outline must be nearly all ink and have little ink hugging it outside.
+    let solidFound = false;
+    if (single) {
+      const sc = ds / 250, hwq = HEAD_WH['4'][0], hq = headPath('4');
+      const hc = headCtx || (headCtx = document.createElement('canvas').getContext('2d'));
+      const kk0 = Math.round(ds * 10);
+      if (!this._tm || this._tm.k !== kk0) {
+        const inn = [], ring = [];
+        hc.lineWidth = 70;
+        for (let dy = Math.floor(-0.75 * ds); dy <= Math.ceil(0.75 * ds); dy++) for (let dx = Math.floor(-0.95 * ds); dx <= Math.ceil(0.95 * ds); dx++) {
+          const lx = dx / sc + hwq / 2, ly = dy / sc;
+          if (hc.isPointInPath(hq, lx, ly)) inn.push([dx, dy]); else if (hc.isPointInStroke(hq, lx, ly)) ring.push([dx, dy]);
+        }
+        this._tm = { k: kk0, inn, ring };
+      }
+      const { inn, ring } = this._tm;
+      const sy = snapNote(this.layout, pt.p, pt.y), base0 = sy ? b.top + (sy.y - b.y0) * S : cy;
+      const fitAt = (ox, oy) => {
+        let hit = 0, rg = 0;
+        for (const [dx, dy] of inn) { const xx = ox + dx - x0, yy = oy + dy - y0; if (xx >= 0 && yy >= 0 && xx < w && yy < h && ink[yy * w + xx]) hit++; }
+        for (const [dx, dy] of ring) { const xx = ox + dx - x0, yy = oy + dy - y0; if (xx >= 0 && yy >= 0 && xx < w && yy < h && ink[yy * w + xx]) rg++; }
+        return { hit, rg, n: inn.length, score: hit - 0.7 * rg };
+      };
+      const found = [];
+      for (let k = -4; k <= 4; k++) {
+        const oy = Math.round(base0 + k * ds / 2);
+        if (Math.abs(oy - cy) > 0.5 * ds + hs + 0.3 * ds) continue;
+        let best = null;
+        for (let ox = Math.round(cx - 1.2 * ds); ox <= cx + 1.2 * ds; ox++) { const f = fitAt(ox, oy); if (!best || f.score > best.score) best = { ...f, ox, oy }; }
+        if (best && best.hit >= 0.9 * best.n) found.push(best);
+      }
+      found.sort((a, c) => c.score - a.score);
+      const good = [];
+      for (const f of found) if (!good.some(o => Math.abs(o.oy - f.oy) < 0.8 * ds && Math.abs(o.ox - f.ox) < 0.7 * ds)) good.push(f);
+      const dn = f => ((cx - f.ox) / (0.75 * ds)) ** 2 + ((cy - f.oy) / (0.54 * ds)) ** 2;
+      const mine = good.filter(f => dn(f) <= 1.4).sort((a, c) => dn(a) - dn(c))[0];
+      if (mine) {
+        solidFound = true;
+        const fctx0 = fatCtx || (fatCtx = document.createElement('canvas').getContext('2d'));
+        fctx0.lineWidth = 50; hc.lineWidth = 18;
+        const inO = (ctx2, X, Y, t) => { const lx = (X - t.ox) / sc + hwq / 2, ly = (Y - t.oy) / sc; return ctx2.isPointInPath(hq, lx, ly) || ctx2.isPointInStroke(hq, lx, ly); };
+        const dq = (X, Y, t) => { const ex = (X - t.ox) / (0.65 * ds), ey = (Y - t.oy) / (0.53 * ds); return ex * ex + ey * ey; };
+        const nearest = (X, Y) => { let bt = null, bd = 1e9; for (const o of good) { const q = dq(X, Y, o); if (q < bd) { bd = q; bt = o; } } return bt; };
+        const reg = [];
+        for (const [dx, dy] of inn) {
+          const X = mine.ox + dx, Y = mine.oy + dy, xx = X - x0, yy = Y - y0;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h || !ink[yy * w + xx]) continue;
+          if (good.length > 1 && nearest(X + 0.5, Y + 0.5) !== mine) continue;
+          reg.push(yy * w + xx);
+        }
+        if (reg.length > 8) cands.push({ kind: 'h', reg, over: true, whole: false, ox: mine.ox, oy: mine.oy, edge: (X, Y) => (ink[(Math.floor(Y) - y0) * w + (Math.floor(X) - x0)] ? inO(hc, X, Y, mine) : inO(fctx0, X, Y, mine)) && (good.length < 2 || nearest(X, Y) === mine) });
+      }
+    }
+    // heads
+    const hm = headMask(ink, w, h, ds), bl = components(hm, w, h, false);
+    let [hw] = HEAD_WH['4'];
+    let hp = headPath('4');                                  // the real outline of a head (a little fattened), to cut touching heads apart
+    const hctx = headCtx || (headCtx = document.createElement('canvas').getContext('2d'));
+    hctx.lineWidth = 18;
+    const fctx = fatCtx || (fatCtx = document.createElement('canvas').getContext('2d'));
+    fctx.lineWidth = 50;
+    const inHead = (X, Y, ox, oy) => { const sc = ds / 250, lx = (X - ox) / sc + hw / 2, ly = (Y - oy) / sc; return hctx.isPointInPath(hp, lx, ly) || hctx.isPointInStroke(hp, lx, ly); };
+    const headLike = bl.list.map(c => (c.x1 - c.x0 + 1) / ds >= 0.7 && (c.y1 - c.y0 + 1) / ds >= 0.55);
+    const stemmed = c => {                                     // does a stem run off the top or bottom of this blob, at its left or right edge?
+      const reach = Math.round(0.3 * ds), need = Math.round(0.9 * ds);
+      for (const xs of [[c.x0, c.x0 + reach], [c.x1 - reach, c.x1]]) for (let x = Math.max(0, xs[0]); x <= Math.min(w - 1, xs[1]); x++) {
+        for (const dir of [-1, 1]) {
+          let n = 0, y = dir < 0 ? c.y0 - 1 : c.y1 + 1;
+          while (y >= 0 && y < h && ink[y * w + x]) { n++; y += dir; }
+          if (n >= need) return true;
+        }
+      }
+      return false;
+    };
+    for (const c of (solidFound ? [] : bl.list)) {
+      if (edge(c)) continue;
+      const bw = (c.x1 - c.x0 + 1) / ds, bh = (c.y1 - c.y0 + 1) / ds;
+      const whole = bw >= 1.2 && bw <= 1.7 && !stemmed(c);        // a head with no stem is a whole note
+      if (bw >= 0.7 && bw <= 2 && bh >= 0.55 && bh <= 1.5) cands.push({ kind: 'h', reg: c.idx, over: false, whole });
+      else if (bw >= 0.7 && bw <= 2.4 && bh >= 0.55 && bh <= 3.6) {            // heads that touch: try the head outline on each line/space and keep what fits
+        hp = headPath(whole ? '1' : '4'); hw = HEAD_WH[whole ? '1' : '4'][0];
+        const sy = snapNote(this.layout, pt.p, pt.y), rxp = (whole ? 0.75 : 0.65) * ds;
+        const base0 = sy ? b.top + (sy.y - b.y0) * S : cy, step = ds / 2, slots = [];
+        const xs = [(c.x0 + c.x1 + 1) / 2 + x0, c.x0 + x0 + rxp, c.x1 + x0 + 1 - rxp];
+        const fit = (ox, oy) => {                                                 // how well the outline sits on solid pixels: [score, pixels inside]
+          let n = 0, hit = 0;
+          for (let Y = Math.floor(oy - 0.62 * ds); Y <= Math.ceil(oy + 0.62 * ds); Y++) for (let X = Math.floor(ox - 0.7 * ds); X <= Math.ceil(ox + 0.7 * ds); X++) {
+            if (!inHead(X + 0.5, Y + 0.5, ox, oy)) continue;
+            n++;
+            const xx = X - x0, yy = Y - y0;
+            if (xx >= 0 && yy >= 0 && xx < w && yy < h && hm[yy * w + xx]) hit++;
+          }
+          return [2 * hit - n, n];
+        };
+        for (let k = -3; k <= 3; k++) {
+          const oy = base0 + k * step;
+          if (oy < cy - hs - ds || oy > cy + hs + ds) { slots.push(null); continue; }
+          let best = null;
+          for (const ox of xs) { const [sc, n] = fit(ox, oy); if (!best || sc > best.sc) best = { sc, n, ox, oy }; }
+          slots.push(best);
+        }
+        // heads in a column are at least a staff space apart: of the slots that fit, take the set that fits best without two too close
+        const valid = slots.filter(t => t && t.sc >= (whole ? 0.7 : 0.6) * t.n);
+        let good = [], bestSum = -1;
+        for (let mask = 1; mask < (1 << valid.length); mask++) {
+          const pick = valid.filter((_, i) => mask & (1 << i));
+          if (pick.some((a, i) => pick.some((o, j) => j > i && Math.abs(a.oy - o.oy) < 0.85 * ds && Math.abs(a.ox - o.ox) < 0.6 * ds))) continue;
+          const sum = pick.reduce((acc, t) => acc + t.sc, 0);
+          if (sum > bestSum) { bestSum = sum; good = pick; }
+        }
+        // The printed heads may be a bit bigger than the outline I know (and touching heads overlap): scale it to the blob's width, then
+        // take what is under this head's outline but under no other head's; the faint edge goes to the nearest head.
+        const kk = whole ? Math.min(1.12, Math.max(0.92, bw / 1.49)) : bw <= 1.6 ? Math.min(1.25, Math.max(0.9, bw / 1.3)) : 1.0;
+        const at = (ctx2, X, Y, t, ks = 1) => { const sc = ds * kk * ks / 250, lx = (X - t.ox) / sc + hw / 2, ly = (Y - t.oy) / sc; return ctx2.isPointInPath(hp, lx, ly) || ctx2.isPointInStroke(hp, lx, ly); };
+        const dq = (X, Y, t) => { const ex = (X - t.ox) / ((whole ? 0.75 : 0.65) * ds * kk), ey = (Y - t.oy) / (0.53 * ds * kk); return ex * ex + ey * ey; };
+        const owns = (X, Y, t) => { for (const o of good) if (o !== t && at(hctx, X, Y, o)) return false; return true; };
+        const edgeOf = (X, Y, t) => {
+          if (!at(fctx, X, Y, t, whole ? 1.12 : 1)) return false;
+          const mine = dq(X, Y, t);
+          for (const o of good) if (o !== t && (at(hctx, X, Y, o) || (at(fctx, X, Y, o) && dq(X, Y, o) < mine))) return false;
+          return true;
+        };
+        const near = Y => { let bt = null; for (const o of good) if (!bt || Math.abs(Y - o.oy) < Math.abs(Y - bt.oy)) bt = o; return bt; };   // whole notes: split at the midway lines
+        for (const t of good) {
+          const reg = whole ? c.idx.filter(j => near(((j / w) | 0) + y0 + 0.5) === t)
+            : c.idx.filter(j => { const X = (j % w) + x0 + 0.5, Y = ((j / w) | 0) + y0 + 0.5; return at(hctx, X, Y, t) && owns(X, Y, t); });
+          if (reg.length > 8) cands.push({ kind: 'h', reg, over: true, whole, ox: t.ox, oy: t.oy, edge: whole ? (X, Y) => near(Y) === t && at(fctx, X, Y, t, 1.15) : (X, Y) => edgeOf(X, Y, t) });
+        }
+      }
+    }
+    // accidentals
+    if (stf) {
+      const thD = Math.max(stf.th * S, 1), ink2 = ink.slice(), lineY = [];
+      for (const s2 of stavesOn(this.layout, pt.p)) for (let k = -8; k < s2.n + 8; k++) lineY.push(b.top + (s2.top + k * s2.d - b.y0) * S - y0);
+      for (let x = 0; x < w; x++) {                           // staff and ledger lines out: short vertical runs of ink sitting on a line position
+        let y = 0;
+        while (y < h) {
+          if (!ink[y * w + x]) { y++; continue; }
+          let e = y; while (e + 1 < h && ink[(e + 1) * w + x]) e++;
+          if (e - y + 1 <= thD * 1.5 + 1.5) {
+            const mid = (y + e) / 2, my = Math.round(mid), L = Math.round(0.9 * ds);
+            const goes = xx => xx < 0 || xx >= w || ink[my * w + xx] === 1;      // a line runs on past the symbol, a bar of a sharp stops
+            if (lineY.some(ly => Math.abs(ly - mid) <= thD * 0.7 + 1.5) && goes(x - L) && goes(x + L)) for (let q = y; q <= e; q++) ink2[q * w + x] = 0;
+          }
+          y = e + 1;
+        }
+      }
+      for (const c of components(ink2, w, h, true).list) {
+        if (edge(c)) continue;
+        const bw = (c.x1 - c.x0 + 1) / ds, bh = (c.y1 - c.y0 + 1) / ds;
+        if (bw < 0.5 || bw > 1.7 || bh < 0.9 || bh > 3.8) continue;
+        let run = 0;
+        for (let x = c.x0; x <= c.x1; x++) { let r = 0; for (let y = c.y0; y <= c.y1; y++) { if (ink2[y * w + x]) { if (++r > run) run = r; } else r = 0; } }
+        if (run < 1.5 * ds) continue;                         // no straight vertical stroke: not a sharp, flat or natural
+        let heads = 0;
+        for (const i of c.idx) if (bl.lab[i] >= 0 && headLike[bl.lab[i]]) heads++;
+        if (heads > 3) continue;                              // a head with its stem
+        if (stf.prefix != null && g.x0 + ((c.x0 + c.x1) / 2 + x0) / S < stf.prefix) continue;   // the key signature stays
+        cands.push({ kind: 'a', reg: c.idx, over: false });
+      }
+    }
+    // a drag is plain rubbing: everything printed under the square goes (staff lines and barlines are put back, the key and clef stay)
+    if (!single) {
+      cands.length = 0;
+      const xPx = [], keep = new Uint8Array(h);                 // rows of the staff lines themselves are never touched
+      for (const s2 of stavesOn(this.layout, pt.p)) {
+        const band = Math.max(s2.th * S, 1) / 2 + 1.5;
+        for (let k = 0; k < s2.n; k++) {
+          const yc = b.top + (s2.top + k * s2.d - b.y0) * S - y0;
+          for (let yy = Math.max(0, Math.ceil(yc - band)); yy <= Math.min(h - 1, Math.floor(yc + band)); yy++) keep[yy] = 1;
+        }
+      }
+      for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
+        if (keep[yy] || !fr[yy * w + xx]) continue;
+        const X = xx + x0, Y = yy + y0;
+        if (X < cx - hs || X > cx + hs || Y < cy - hs || Y > cy + hs) continue;
+        if (stf && stf.prefix != null && g.x0 + (X + 0.5) / S < stf.prefix) continue;
+        xPx.push(yy * w + xx);
+      }
+      if (xPx.length > 3) cands.push({ kind: 'x', reg: xPx, over: false });
+    }
+    // which of them does the square cover?
+    const sq = 2 * hs, cap = 0.65 * sq * sq, res = [];
+    for (const c of cands) {
+      let inside = 0;
+      for (const i of c.reg) { const X = (i % w) + x0, Y = ((i / w) | 0) + y0; if (X >= cx - hs && X <= cx + hs && Y >= cy - hs && Y <= cy + hs) inside++; }
+      let area = Math.min(c.reg.length, cap);
+      if (c.kind === 'a') {                                   // a tall accidental is bigger than the square: half of what the square could cover, and the square must be on it
+        area = Math.min(c.reg.length, 0.4 * sq * sq);
+        let bx0 = 1e9, bx1 = -1, by0 = 1e9, by1 = -1;
+        for (const i of c.reg) { const X = (i % w) + x0, Y = ((i / w) | 0) + y0; if (X < bx0) bx0 = X; if (X > bx1) bx1 = X; if (Y < by0) by0 = Y; if (Y > by1) by1 = Y; }
+        if (cx < bx0 - 0.2 * ds || cx > bx1 + 0.2 * ds || cy < by0 - 0.2 * ds || cy > by1 + 0.2 * ds) continue;
+      }
+      if (c.kind === 'x' ? inside > 3 : (inside > 8 && inside >= rule * area)) res.push({ c, score: inside / area });
+    }
+    res.sort((p, q) => q.score - p.score);
+    const R1 = v => Math.round(v * 10) / 10;
+    const pageX = dx => g.x0 + (dx + x0) / S, pageY = dy => b.y0 + (dy + y0 - b.top) / S;
+    const out = [];
+    for (const { c } of (single ? res.slice(0, 1) : res)) {
+      // the symbol's pixels plus the faint anti-aliased fringe around them (and, for a lone head, any dark pixel right at its edge)
+      const m = new Uint8Array(N);
+      for (const i of c.reg) m[i] = 1;
+      const rad = c.kind === 'x' ? 0 : c.whole ? Math.max(3, Math.round(0.14 * ds)) : Math.max(2, Math.round(0.06 * ds));
+      if (c.over) {                                           // one of several touching heads: only the faint edge of its own outline, never a neighbour's solid pixels
+        for (let Y = Math.floor(c.oy - 0.8 * ds); Y <= Math.ceil(c.oy + 0.8 * ds); Y++) for (let X = Math.floor(c.ox - 0.8 * ds); X <= Math.ceil(c.ox + 0.8 * ds); X++) {
+          const xx = X - x0, yy = Y - y0;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          const j = yy * w + xx;
+          if (!m[j] && fr[j] && c.edge(X + 0.5, Y + 0.5)) m[j] = 2;
+        }
+      } else for (const i of c.reg) {
+        const x = i % w, y = (i / w) | 0;
+        for (let yy = Math.max(0, y - rad); yy <= Math.min(h - 1, y + rad); yy++) for (let xx = Math.max(0, x - rad); xx <= Math.min(w - 1, x + rad); xx++) {
+          const j = yy * w + xx;
+          if (!m[j] && fr[j] && (!ink[j] || !hm[j])) m[j] = 2;   // (dark pixels only if they are not part of some other head)
+        }
+      }
+      let mx0 = w, mx1 = -1, my0 = h, my1 = -1;
+      const runs = [], ext = new Array(h).fill(null);
+      for (let y = 0; y < h; y++) {
+        let x = 0;
+        while (x < w) {
+          if (!m[y * w + x]) { x++; continue; }
+          let e = x; while (e + 1 < w && m[y * w + e + 1]) e++;
+          runs.push([y, x, e + 1]);
+          ext[y] = ext[y] ? [Math.min(ext[y][0], x), Math.max(ext[y][1], e + 1)] : [x, e + 1];
+          if (x < mx0) mx0 = x; if (e + 1 > mx1) mx1 = e + 1; if (y < my0) my0 = y; if (y > my1) my1 = y;
+          x = e + 1;
+        }
+      }
+      if (runs.length < 3) continue;
+      // staff lines and ledger lines the symbol covered: copied back from a clean bit of the same line just beside it
+      const lines = [];
+      for (const s2 of stavesOn(this.layout, pt.p)) {
+        const thD2 = Math.max(s2.th * S, 1), band = thD2 / 2 + 1.5;
+        for (let k = -8; k < s2.n + 8; k++) {
+          const ly = s2.top + k * s2.d, yc = b.top + (ly - b.y0) * S - y0;
+          if (yc < my0 - band || yc > my1 + band) continue;
+          let lo = 1e9, hi = -1;
+          for (let yy = Math.max(0, Math.ceil(yc - band)); yy <= Math.min(h - 1, Math.floor(yc + band)); yy++) if (ext[yy]) { lo = Math.min(lo, ext[yy][0]); hi = Math.max(hi, ext[yy][1]); }
+          if (hi < 0) continue;
+          // a clean bit of the line to copy: two columns, one each side of the symbol, that look alike and hold a line
+          const prof = xs => { const o = []; for (let yy = Math.floor(yc - band); yy <= Math.ceil(yc + band); yy++) o.push(xs >= 0 && xs < w && yy >= 0 && yy < h ? lum[yy * w + xs] : 255); return o; };
+          let src = null;
+          for (const o of [14, 11, 8, 6, 4, 3]) {
+            const L = lo - o, R = hi - 1 + o;
+            if (L < 0 || R >= w) continue;
+            const pL = prof(L), pR = prof(R);
+            if (Math.min(...pL) < 150 && pL.every((v, i) => Math.abs(v - pR[i]) <= 14)) { src = L; break; }
+          }
+          if (src == null) {                                                  // a short ledger line has only a stub left beside the gap: take that
+            const clean = xs => { if (xs < 0 || xs >= w) return false; const pr = prof(xs); return Math.min(...pr) < 150 && pr.filter(v => v < 200).length <= thD2 + 2.5; };
+            for (const o of [1, 2, 3, 4, 5, 6, 8]) { if (clean(lo - o)) { src = lo - o; break; } if (clean(hi - 1 + o)) { src = hi - 1 + o; break; } }
+          }
+          const real = k >= 0 && k < s2.n;
+          if (!real && src != null) {                                        // a ledger line must really be one there: a thin dark bar with white right above and below it
+            const at2 = yy => (src >= 0 && src < w && yy >= 0 && yy < h ? lum[yy * w + src] : 255);
+            let r1 = null, r2 = null;                                        // the dark bar in that column near the line's place
+            for (let yy = Math.floor(yc - band) - 1; yy <= Math.ceil(yc + band) + 1; yy++) if (at2(yy) < 150) { if (r1 == null) r1 = yy; r2 = yy; }
+            const okL = r1 != null && r2 - r1 + 1 <= Math.ceil(thD2) + 1 && at2(r1 - 2) > 235 && at2(r2 + 2) > 235;
+            if (!okL) src = null;
+          }
+          if (!real && src == null) continue;                                // (a ledger line is only there if it runs out on both sides alike)
+          let xa = pageX(lo), xb = pageX(hi);
+          if (real) { xa = Math.max(xa, s2.x0); xb = Math.min(xb, s2.x1); }
+          if (xb > xa) lines.push([R1(ly), R1(xa), R1(xb), R1(s2.th), src == null ? null : R1(pageX(src))]);
+        }
+      }
+      // the stem a head hung from stays: copied back from the page, through the rows the head covered
+      const sm = [];
+      if (c.kind === 'h' && single && !c.whole) {   // (a drag rubs the stem out too)
+        const runsIn = (yy, xlo, xhi) => {
+          const o = []; let x = Math.max(0, Math.floor(xlo)); const end = Math.min(w - 1, Math.ceil(xhi));
+          while (x <= end) { if (!nw[yy * w + x]) { x++; continue; } let e = x; while (e + 1 <= end && nw[yy * w + e + 1]) e++; o.push([x, e]); x = e + 1; }
+          return o;
+        };
+        const findStem = dir => {
+          const yS = dir < 0 ? my0 - 1 : my1 + 1, yE = dir < 0 ? Math.max(0, my0 - Math.round(4.2 * ds)) : Math.min(h - 1, my1 + Math.round(4.2 * ds));
+          for (let yy = yS; dir < 0 ? yy >= yE : yy <= yE; yy += dir) {
+            for (const [a, e] of runsIn(yy, mx0 - 0.4 * ds, mx1 + 0.4 * ds)) {
+              const wd = e - a + 1, mid = (a + e) / 2;
+              if (wd > 0.34 * ds + 1.5 || !(mid >= mx1 - 0.3 * ds || mid <= mx0 + 0.3 * ds)) continue;
+              let ok = true;
+              for (let q = 1; q <= 3 && ok; q++) { const y2 = yy + dir * q; ok = y2 >= 0 && y2 < h && runsIn(y2, a - 1, e + 1).some(([a2, e2]) => e2 - a2 + 1 <= wd + 2); }
+              const need = Math.round(0.9 * ds);                          // a stem runs on for a good way (a dot or a flag's tip doesn't)
+              for (let q = 4; q <= need && ok; q++) {
+                const y2 = yy + dir * q;
+                if (y2 < 0 || y2 >= h) break;
+                let any = false; for (let x = a; x <= e && !any; x++) if (ink[y2 * w + x]) any = true;
+                ok = any;
+              }
+              if (ok) return [a, e, yy];
+            }
+          }
+          return null;
+        };
+        const inkAt = (yy, a, e) => {                        // is the original page dark across (most of) a..e on row yy?
+          if (yy < 0 || yy >= h) return false;
+          let n = 0; for (let x = a; x <= e; x++) if (bnw[yy * w + x]) n++;
+          return n >= 0.5 * (e - a + 1);
+        };
+        const cyR = (my0 + my1) / 2;
+        const up = findStem(-1), dn = up ? null : findStem(1);
+        const add = (a, e, yr, ya, yb) => { if (yb > ya + 1) sm.push([R1(pageX(a)), R1(pageX(e + 1)), R1(pageY(ya)), R1(pageY(yb)), R1(pageY(yr))]); };
+        if (up) { const [a, e, yr] = up; const cont = inkAt(my1 + 2, a, e) && inkAt(my1 + Math.round(0.25 * ds), a, e); add(a, e, yr, my0 - 2, cont ? my1 + 2 : cyR - 0.17 * ds); }
+        if (dn) { const [a, e, yr] = dn; const cont = inkAt(my0 - 2, a, e) && inkAt(my0 - Math.round(0.25 * ds), a, e); add(a, e, yr, cont ? my0 - 2 : cyR + 0.17 * ds, my1 + 2); }
+      }
+      out.push({
+        id: uid(), t: 'erase', p: pt.p, pts: [[R1(pageX((mx0 + mx1) / 2)), R1(pageY((my0 + my1) / 2))]], r: R1(hs / S), rh: Math.round(1000 / S) / 1000,
+        rows: runs.map(([y, xa, xb]) => [R1(pageY(y)), R1(pageX(xa)), R1(pageX(xb))]), ln: lines, sm,
+      });
+    }
+    return out;
   }
 
   _finishErase(st) {
@@ -950,6 +1504,7 @@ class Annotator {
     this.hint.width = Math.round(r.width * dpr); this.hint.height = Math.round(r.height * dpr);
   }
   _clearHint() {
+    this._hintPos = null;
     const c = this.hint.getContext('2d');
     c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, this.hint.width, this.hint.height);
     if (this.on && this.tool === 'move' && this.anns && this.v.geom) this._drawMove(c);
@@ -965,7 +1520,18 @@ class Annotator {
     c.fillStyle = 'rgba(29,78,216,.10)'; c.fillRect(X - w / 2, Y - h / 2, w, h);
     c.lineWidth = 1.5; c.strokeStyle = 'rgba(29,78,216,.9)'; c.strokeRect(X - w / 2, Y - h / 2, w, h);
   }
-  overlay() { this._clearHint(); }                       // called after every repaint
+  overlay() {                                            // called after every repaint
+    const hp = this._hintPos;
+    this._clearHint();
+    if (hp && this.on && this.tool === 'erase' && !this.pending) this._drawEraseBox(this.hint.getContext('2d'), hp.X, hp.Y, hp.half);   // (the eraser square stays while the music repaints under it)
+  }
+  _drawEraseBox(c, X, Y, half) {
+    const dpr = window.devicePixelRatio || 1;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.lineWidth = 1.5; c.strokeStyle = 'rgba(220,40,40,.9)'; c.fillStyle = 'rgba(220,40,40,.08)';
+    c.fillRect(X - half, Y - half, 2 * half, 2 * half); c.strokeRect(X - half, Y - half, 2 * half, 2 * half);
+    this._hintPos = { X, Y, half };
+  }
 
   // ----- keeping annotations on the music -----
   // Blank space between systems is dropped from the screen, so a spot there would be invisible. Notes and fingerings
@@ -1033,6 +1599,11 @@ class Annotator {
   _boxOf(it) {
     if (it.t === 'fing') return fingBox(it);
     if (it.t === 'note') { const r = 0.95 * it.d; return { x0: it.x - r, x1: it.x + r, y0: it.y - r, y1: it.y + r }; }
+    if (it.t === 'erase' && it.rows) {
+      let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      for (const [ry, xa, xb] of it.rows) { if (xa < x0) x0 = xa; if (xb > x1) x1 = xb; if (ry < y0) y0 = ry; if (ry + it.rh > y1) y1 = ry + it.rh; }
+      return { x0, x1, y0, y1 };
+    }
     if (it.t === 'erase') {
       let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
       for (const q of it.pts) { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
@@ -1049,7 +1620,8 @@ class Annotator {
     return [vr.left - lr.left + (x - g.x0) * cs, vr.top - lr.top + b.top / g.dpr + (y - b.y0) * cs];
   }
 
-  _movable() { return this.anns.items; }
+  _movable() { return this.anns.items; }                                     // (everything can be selected so it can be removed)
+  _fixed(it) { return it.t === 'erase' && !!it.rows; }                         // a tapped-out note or accidental: selectable, deletable, but it stays where it was
 
   // An erase stroke has no single position: use the centre of its box. Moves replace `pts` (never edit it in place) so undo snapshots stay valid.
   _ctr(it) {
@@ -1081,7 +1653,7 @@ class Annotator {
   // The four nudge arrows sit around the four sides of the selected annotation.
   _placeNudgers() {
     const n = this.nudgers;
-    const show = this.on && this.tool === 'move' && this.sel && !(this.st && this.st.drag && this.st.drag.moved);
+    const show = this.on && this.tool === 'move' && this.sel && !this.sel.every(i => this._fixed(i)) && !(this.st && this.st.drag && this.st.drag.moved);
     if (!show) { n.hidden = true; return; }
     if (this.hold && !n.hidden) return;                    // hold-to-repeat: keep the arrows still under the finger
     let u = null;
@@ -1122,6 +1694,7 @@ class Annotator {
       else c.rect(x0, y0, x1 - x0, y1 - y0);
       c.stroke();
       c.setLineDash([]);
+      if (this._fixed(it)) continue;                         // (no move badge on something that can't be moved)
       if (sel && it.t === 'hl') continue;                    // (a selected highlight gets resize handles on its whole box, below)
       // badge: a small "move" cross on the top-right corner
       const bx = x1, by = y0, br = 8;
@@ -1168,7 +1741,8 @@ class Annotator {
     const it = last(i => i.t === 'fing' && circleHitsBox(pt.x, pt.y, tol * 0.6, fingBox(i)))
       || last(i => i.t === 'note' && Math.hypot(i.x - pt.x, i.y - pt.y) <= Math.max(0.95 * i.d, tol))
       || last(i => i.t === 'hl' && pt.x >= i.x0 && pt.x <= i.x1 && pt.y >= i.y0 && pt.y <= i.y1)
-      || last(i => i.t === 'erase' && i.pts.some(q => Math.hypot(q[0] - pt.x, q[1] - pt.y) <= Math.max(i.r, tol * 0.6)));
+      || last(i => i.t === 'erase' && i.rows && (b => pt.x >= b.x0 - tol * 0.3 && pt.x <= b.x1 + tol * 0.3 && pt.y >= b.y0 - tol * 0.3 && pt.y <= b.y1 + tol * 0.3)(this._boxOf(i)))
+      || last(i => i.t === 'erase' && !i.rows && i.pts.some(q => Math.hypot(q[0] - pt.x, q[1] - pt.y) <= Math.max(i.r, tol * 0.6)));
     if (!it) return null;
     return it.t === 'hl' ? this.anns.items.filter(i => i.t === 'hl' && i.gid === it.gid) : [it];
   }
@@ -1189,7 +1763,7 @@ class Annotator {
     const scr = hit[0].t === 'hl' ? null : this._screenOf(hit[0]);
     st.drag = { items: hit, snaps: hit.map(i => ({ ...i, pts: i.pts ? i.pts.map(q => q.slice()) : undefined })), sx, sy,
       ox: scr ? scr.cx - sx : 0, oy: scr ? scr.cy - sy : 0,          // grab offset, in screen px
-      rect0: hit[0].t === 'hl' ? this._hlScreenRect(hit) : null, moved: false };
+      rect0: hit[0].t === 'hl' ? this._hlScreenRect(hit) : null, moved: false, fixed: hit.every(i => this._fixed(i)) };
     this._refresh();
     this._clearHint();
   }
@@ -1198,6 +1772,7 @@ class Annotator {
   // system to the next instead of hanging at the boundary.
   _dragTo(e) {
     const d = this.st.drag, vr = this.v.view.getBoundingClientRect();
+    if (d.fixed) return;
     const px = e.clientX - vr.left, py = e.clientY - vr.top;
     if (d.handle) {                                          // resizing a highlight: the grabbed side(s) follow the pointer
       const r = d.rect0, k = d.handle, dx = px - d.sx, dy = py - d.sy, MIN = 8;
@@ -1228,7 +1803,7 @@ class Annotator {
   // dir = "dx,dy" in steps. One step = 1 screen pixel at this zoom (Shift: 5); a note's vertical step is half a staff space
   // so it stays on a line or space (Shift: a whole space).
   _nudgeBy(dir, big) {
-    if (!this.sel || !this.anns) return;
+    if (!this.sel || !this.anns || this.sel.every(i => this._fixed(i))) return;
     const [sx, sy] = dir.split(',').map(Number);
     const A = this.anns, cs = this.v.scale, px = big ? 5 : 1;               // px = screen pixels per step
     const key = this.sel[0].gid || this.sel[0].id;
@@ -1313,13 +1888,8 @@ class Annotator {
     if (this.tool === 'fing') {                            // the pointer is a box the size of one fingering character
       this._drawFingBox(c, pt, X, Y);
     } else if (this.tool === 'erase') {
-      const r = eraserR(dAt(this.layout, pt.p, pt.y), this.dur) * cs;
-      c.lineWidth = 1.5; c.strokeStyle = 'rgba(220,40,40,.9)';
-      const hp = headPath(this.dur), hw = (HEAD_WH[this.dur] || HEAD_WH['4'])[0];
-      if (hp) {                                                      // the pointer is the notehead the eraser rubs out
-        const sc = dAt(this.layout, pt.p, pt.y) * cs / 250;
-        c.save(); c.translate(X - hw / 2 * sc, Y); c.scale(sc, sc); c.lineWidth = 1.5 / sc; c.stroke(hp); c.restore();
-      } else { c.beginPath(); c.arc(X, Y, r, 0, Math.PI * 2); c.stroke(); }
+      const half = ERASER_SIDE * dAt(this.layout, pt.p, pt.y) * cs / 2;      // the pointer is the square the eraser covers
+      this._drawEraseBox(c, X, Y, half);
     } else if (this.tool === 'note') {
       const sn = snapNote(this.layout, pt.p, pt.y);
       const vr = this.v.view.getBoundingClientRect();
