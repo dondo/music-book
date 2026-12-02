@@ -108,9 +108,6 @@ window.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z' && viewer.ann.on) {
     e.preventDefault(); viewer.annotateUndo(); return;
   }
-  if ((e.metaKey || e.ctrlKey) && !e.altKey && viewer.ann.on && ((e.shiftKey && e.key.toLowerCase() === 'z') || (!e.shiftKey && e.key.toLowerCase() === 'y'))) {
-    e.preventDefault(); viewer.annotateRedo(); return;                      // redo: ⇧⌘Z (Mac) or Ctrl+Y / Ctrl+Shift+Z
-  }
   if (e.metaKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {   // ⌘→ / ⌘← = next / previous piece
     e.preventDefault();                                                    // (also stops browser back/forward)
     e.key === 'ArrowRight' ? viewer.nextPiece() : viewer.prevPiece();
@@ -150,7 +147,7 @@ const byTitle = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: t
 let orders = {};                // folder id -> piece ids in play order (pieces not listed go after them, in the order they were added)
 const folderPieces = fid => {
   const rank = new Map((orders[fid ?? ''] || []).map((id, i) => [id, i]));
-  return pieces.filter(p => p.folderId === fid)
+  return pieces.filter(p => (p.folderId ?? null) === (fid ?? null))
     .sort((a, b) => ((rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9)) || ((a.order ?? 1e9) - (b.order ?? 1e9)) || byTitle(a, b));
 };
 const looseTop = () => pieces.filter(p => p.folderId === null).sort(byTitle);
@@ -854,7 +851,7 @@ crumbDrop(crumb, null);
 async function openPiece(p, siblingsOverride, resume = false) {
   try {
     setStatus(`Opening “${p.title}”…`);
-    const siblings = siblingsOverride || (p.folderId ? folderPieces(p.folderId) : [p]);
+    const siblings = siblingsOverride || folderPieces(p.folderId ?? null);
     await viewer.open(p, siblings, resume);
     setStatus('');
   } catch (e) {

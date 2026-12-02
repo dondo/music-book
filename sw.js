@@ -1,8 +1,8 @@
 // App-shell cache so Music Book opens offline. Bump VERSION when files change.
-const VERSION = 'mb-355576e';
+const VERSION = 'mb-5f5c28a';
 const SHELL = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
-  'vendor/leland/Leland.woff2', 'vendor/pdfjs/pdf.min.js', 'vendor/pdfjs/pdf.worker.min.js',
+  'vendor/pdfjs/pdf.min.js', 'vendor/pdfjs/pdf.worker.min.js',
   'js/version.js', 'js/namespace.js', 'js/library.js', 'js/theme.js', 'js/sync.js', 'js/sync-ui.js', 'js/readers/pdf-reader.js', 'js/readers/image-reader.js',
   'js/readers/index.js', 'js/input/midi.js', 'js/input/bindings.js',
   'js/layout.js', 'js/annotate.js', 'js/viewer.js', 'js/settings-ui.js', 'js/app.js',

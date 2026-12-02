@@ -56,14 +56,21 @@ class Viewer {
     this.zoomLabel.addEventListener('click', e => { e.stopPropagation(); this.toggleFit(); });
     this.extrasBtn.addEventListener('click', e => { e.stopPropagation(); this.toggleExtras(); });
 
-    // tap zones: left third = previous, the rest = next; horizontal swipe also turns pages
-    let startX = null;
-    this.stage.addEventListener('pointerdown', e => { startX = e.clientX; });
+    // tap zones: left third = previous, the rest = next. A horizontal swipe (finger or mouse drag) changes piece:
+    // left = next, right = previous.
+    let start = null;
+    this.stage.addEventListener('pointerdown', e => { start = { x: e.clientX, y: e.clientY }; });
+    this.stage.addEventListener('pointercancel', () => { start = null; });
     this.stage.addEventListener('pointerup', e => {
-      if (startX === null) return;
-      const dx = e.clientX - startX;
-      startX = null;
-      if (Math.abs(dx) > 50) { dx < 0 ? this.next() : this.prev(); return; }
+      if (!start) return;
+      const dx = e.clientX - start.x, dy = e.clientY - start.y;
+      start = null;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+        if (this.busy) return;
+        if (dx < 0) { if (this.hasNextPiece) this.nextPiece(); } else if (this.hasPrevPiece) this.prevPiece();
+        return;
+      }
+      if (Math.abs(dx) > 12 || Math.abs(dy) > 12) return;     // a drag that isn't a clear sideways swipe is not a tap either
       const rect = this.stage.getBoundingClientRect();
       (e.clientX - rect.left) < rect.width / 3 ? this.prev() : this.next();
     });
@@ -179,7 +186,10 @@ class Viewer {
     const rect = this.stage.getBoundingClientRect();
     // never lay the music out wider than what is actually visible (a page that is wider than the phone would otherwise stretch the viewer)
     const vw = Math.min(rect.width, window.innerWidth || rect.width, document.documentElement.clientWidth || rect.width);
-    return { w: Math.max(50, Math.floor(vw) - PAD), h: Math.max(50, Math.floor(rect.height) - PAD) };
+    // the stage is padded by the device's safe areas (notch, rounded corners, home bar, mostly in landscape): the music goes inside them
+    const cs = getComputedStyle(this.stage), px = k => parseFloat(cs[k]) || 0;
+    const padX = px('paddingLeft') + px('paddingRight'), padY = px('paddingTop') + px('paddingBottom');
+    return { w: Math.max(50, Math.floor(vw - padX) - PAD), h: Math.max(50, Math.floor(rect.height - padY) - PAD) };
   }
 
   // Recompute zoom limits and which blocks go on which screen. Keeps the first block on screen in view.
@@ -484,7 +494,6 @@ class Viewer {
 
   toggleAnnotate() { if (this.doc && this.layout && !this.busy) this.ann.setOn(!this.ann.on); }
   annotateUndo() { if (this.ann.on) this.ann.undo(); }
-  annotateRedo() { if (this.ann.on) this.ann.redo(); }
 
   // Esc goes up one level: close the fingering box, then leave annotating, then close the music.
   handleEscape() {
