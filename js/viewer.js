@@ -313,7 +313,7 @@ class Viewer {
     this.zoom = z;
     this._repack();
     if (Math.abs(this.zoom - before) < 1e-6) { this.flashIndicator(); return; }
-    updatePiece(this.piece.id, { zoom: this.zoom });
+    MB.setPieceLocal(this.piece.id, { zoom: this.zoom });
     this.piece.zoom = this.zoom;
     await this.render();
     this._remember();

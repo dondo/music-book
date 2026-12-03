@@ -170,22 +170,22 @@ const circleHitsBox = (px, py, r, b) => {
 };
 
 // ---------- drawing ----------
-// A drag of the eraser is one item: the path of the pointer (`pts`) and half the square's side (`sw`, page units). Everything the square swept over
+// A drag of the eraser is one item: the path of the pointer (`pts`) and the brush radius (`sw`, page units). Everything the round brush swept over
 // goes white; the staff lines it crossed are copied back from a clean bit of the same line (barlines, clef and key come back in draw()).
 function drawSweep(ctx, it, b, S, X, Y, staves, base) {
   const h = it.sw * S, pts = it.pts, segs = [];
   for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], c = pts[Math.min(i + 1, pts.length - 1)];
-    const sq = q => [[X(q[0]) - h, Y(q[1]) - h], [X(q[0]) + h, Y(q[1]) - h], [X(q[0]) + h, Y(q[1]) + h], [X(q[0]) - h, Y(q[1]) + h]];
-    const P = sq(a).concat(sq(c)).sort((m, n) => m[0] - n[0] || m[1] - n[1]), cr = (o, p2, q) => (p2[0] - o[0]) * (q[1] - o[1]) - (p2[1] - o[1]) * (q[0] - o[0]);
-    const lo = [], up = [];                                            // convex hull of the two squares: the area swept between them
-    for (const q of P) { while (lo.length > 1 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
-    for (const q of P.slice().reverse()) { while (up.length > 1 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
-    segs.push({ hull: lo.slice(0, -1).concat(up.slice(0, -1)), x0: Math.min(X(a[0]), X(c[0])) - h, x1: Math.max(X(a[0]), X(c[0])) + h, y0: Math.min(Y(a[1]), Y(c[1])) - h, y1: Math.max(Y(a[1]), Y(c[1])) + h });
+    const a = pts[i];
+    if (!a) continue;                                                  // (a null starts a separate stroke: merged drags)
+    const c = pts[i + 1] || a;
+    segs.push({ a: [X(a[0]), Y(a[1])], c: [X(c[0]), Y(c[1])], x0: Math.min(X(a[0]), X(c[0])) - h, x1: Math.max(X(a[0]), X(c[0])) + h, y0: Math.min(Y(a[1]), Y(c[1])) - h, y1: Math.max(Y(a[1]), Y(c[1])) + h });
   }
-  ctx.fillStyle = '#fff'; ctx.beginPath();
-  for (const sg of segs) { sg.hull.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); }
-  ctx.fill();
+  ctx.save(); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * h; ctx.lineCap = 'round';   // a round brush: a disc at each point, joined by a stroke
+  for (const sg of segs) {
+    ctx.beginPath(); ctx.arc(sg.a[0], sg.a[1], h, 0, 7); ctx.fill();
+    if (sg.a[0] !== sg.c[0] || sg.a[1] !== sg.c[1]) { ctx.beginPath(); ctx.moveTo(sg.a[0], sg.a[1]); ctx.lineTo(sg.c[0], sg.c[1]); ctx.stroke(); }
+  }
+  ctx.restore();
   let ux0 = 1e9, ux1 = -1e9;
   for (const sg of segs) { ux0 = Math.min(ux0, sg.x0); ux1 = Math.max(ux1, sg.x1); }
   for (const st of staves) for (let k = 0; k < st.n; k++) {
@@ -616,7 +616,7 @@ class Annotator {
 
   setOn(on, mode) {
     on = !!on && !!this.anns && !!this.v.geom;
-    if (!on) { this._closePop(); this._cancel(); this.sel = null; this.nudgeOp = null; }
+    if (!on) { this._closePop(); this._cancel(); if (this.on && this.tool === 'erase') this._mergeErases(); this.sel = null; this.nudgeOp = null; }
     this.on = on;
     this.layer.hidden = !on;
     if (!on) this.nudgers.hidden = true;
@@ -672,6 +672,7 @@ class Annotator {
 
   _selectTool(t) {
     this._commitPending();
+    if (this.tool === 'erase' && t !== 'erase') this._mergeErases();
     this.tool = t; this.sel = null; this.nudgeOp = null;
     this._closeSub();
     this._clearHint();                                     // (wipes the selection outline Move drew)
@@ -873,7 +874,7 @@ class Annotator {
     const pt = this._point(e);
     try { this.layer.setPointerCapture(e.pointerId); } catch {}
     this.nudgeOp = null;
-    this.st = { id: e.pointerId, start: pt, last: pt, moved: false, op: this._opNew(), cur: null, drag: null };
+    this.st = { id: e.pointerId, shift: e.shiftKey, axis: null, start: pt, last: pt, moved: false, op: this._opNew(), cur: null, drag: null };
     if (pt && this.tool === 'erase') this._eraseAt(pt);
     if (this.tool === 'move') this._grab(e, pt);
   }
@@ -893,7 +894,14 @@ class Annotator {
     if (st.start && pt && Math.hypot(pt.cx - st.start.cx, pt.cy - st.start.cy) > 6) st.moved = true;
     if (!st.start && pt) st.start = pt;
     if (pt) st.last = pt;
-    if (this.tool === 'erase' && pt) this._eraseAt(pt);
+    if (this.tool === 'erase' && pt) {
+      let q = pt;
+      if (st.shift && st.moved && st.start && st.start.p === pt.p) {      // shift held at the press: the drag runs dead straight, horizontally or vertically
+        if (!st.axis) st.axis = Math.abs(pt.cx - st.start.cx) >= Math.abs(pt.cy - st.start.cy) ? 'h' : 'v';
+        q = st.axis === 'h' ? { ...pt, y: st.start.y } : { ...pt, x: st.start.x };
+      }
+      this._eraseAt(q);
+    }
     if (st.drag && st.moved) this._dragTo(e);
     this._showHint(e, pt);
   }
@@ -959,6 +967,38 @@ class Annotator {
   }
 
   // ----- erase -----
+  // When erasing stops, erase annotations that overlap are joined into one block (one undo step; Undo splits them again).
+  _mergeErases() {
+    const A = this.anns;
+    if (!A) return;
+    const er = A.items.filter(i => i.t === 'erase' && i.sw);
+    if (er.length < 2) return;
+    const kind = () => 's';
+    const touch = (a, b) => {
+      const r = a.sw + b.sw;
+      return a.pts.some(u => u && b.pts.some(v => v && Math.hypot(u[0] - v[0], u[1] - v[1]) <= r));
+    };
+    const parent = er.map((_, i) => i), find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    for (let i = 0; i < er.length; i++) for (let j = i + 1; j < er.length; j++) {
+      if (er[i].p !== er[j].p || kind(er[i]) !== kind(er[j]) || find(i) === find(j)) continue;
+      if (touch(er[i], er[j])) parent[find(j)] = find(i);
+    }
+    const groups = new Map();
+    er.forEach((it, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(it); });
+    const add = [], del = [];
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      const f = g[0];
+      const m = { id: uid(), t: 'erase', p: f.p, r: f.r };
+      m.sw = Math.max(...g.map(i => i.sw));
+      m.pts = []; g.forEach((i, k) => { if (k) m.pts.push(null); for (const q of i.pts) m.pts.push(q); });
+      g.forEach(i => del.push(i)); add.push(m);
+      A.items[A.items.indexOf(f)] = m;
+      for (const i of g.slice(1)) A.items.splice(A.items.indexOf(i), 1);
+    }
+    if (add.length) { A.commit({ add, del }); this.sel = null; this._refresh(); this.v.paint(); }
+  }
+
   _eraseAt(pt) {
     const st = this.st, A = this.anns;
     const first = !st.prev;
@@ -1529,7 +1569,7 @@ class Annotator {
     const dpr = window.devicePixelRatio || 1;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.lineWidth = 1.5; c.strokeStyle = 'rgba(220,40,40,.9)'; c.fillStyle = 'rgba(220,40,40,.08)';
-    c.fillRect(X - half, Y - half, 2 * half, 2 * half); c.strokeRect(X - half, Y - half, 2 * half, 2 * half);
+    c.beginPath(); c.arc(X, Y, half, 0, 7); c.fill(); c.stroke();
     this._hintPos = { X, Y, half };
   }
 
@@ -1606,7 +1646,7 @@ class Annotator {
     }
     if (it.t === 'erase') {
       let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-      for (const q of it.pts) { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
+      for (const q of it.pts) { if (!q) continue; x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
       return { x0: x0 - it.r, x1: x1 + it.r, y0: y0 - it.r, y1: y1 + it.r };
     }
     return { x0: it.x0, x1: it.x1, y0: it.y0, y1: it.y1 };
@@ -1633,7 +1673,7 @@ class Annotator {
     const c = this._ctr(from), L = this.layout;
     const nx = Math.min(Math.max(x, L.x0), L.x1), dx = nx - c.x, dy = y - c.y;
     it.p = p;
-    it.pts = from.pts.map(q => [q[0] + dx, q[1] + dy]);
+    it.pts = from.pts.map(q => q && [q[0] + dx, q[1] + dy]);
   }
 
   // The frame drawn around a movable item, in layer CSS px (null if it is not on this screen).
@@ -1742,7 +1782,7 @@ class Annotator {
       || last(i => i.t === 'note' && Math.hypot(i.x - pt.x, i.y - pt.y) <= Math.max(0.95 * i.d, tol))
       || last(i => i.t === 'hl' && pt.x >= i.x0 && pt.x <= i.x1 && pt.y >= i.y0 && pt.y <= i.y1)
       || last(i => i.t === 'erase' && i.rows && (b => pt.x >= b.x0 - tol * 0.3 && pt.x <= b.x1 + tol * 0.3 && pt.y >= b.y0 - tol * 0.3 && pt.y <= b.y1 + tol * 0.3)(this._boxOf(i)))
-      || last(i => i.t === 'erase' && !i.rows && i.pts.some(q => Math.hypot(q[0] - pt.x, q[1] - pt.y) <= Math.max(i.r, tol * 0.6)));
+      || last(i => i.t === 'erase' && !i.rows && i.pts.some(q => q && Math.hypot(q[0] - pt.x, q[1] - pt.y) <= Math.max(i.r, tol * 0.6)));
     if (!it) return null;
     return it.t === 'hl' ? this.anns.items.filter(i => i.t === 'hl' && i.gid === it.gid) : [it];
   }
@@ -1761,7 +1801,7 @@ class Annotator {
     if (!hit) { this.sel = null; this._refresh(); return; }
     this.sel = hit;
     const scr = hit[0].t === 'hl' ? null : this._screenOf(hit[0]);
-    st.drag = { items: hit, snaps: hit.map(i => ({ ...i, pts: i.pts ? i.pts.map(q => q.slice()) : undefined })), sx, sy,
+    st.drag = { items: hit, snaps: hit.map(i => ({ ...i, pts: i.pts ? i.pts.map(q => q && q.slice()) : undefined })), sx, sy,
       ox: scr ? scr.cx - sx : 0, oy: scr ? scr.cy - sy : 0,          // grab offset, in screen px
       rect0: hit[0].t === 'hl' ? this._hlScreenRect(hit) : null, moved: false, fixed: hit.every(i => this._fixed(i)) };
     this._refresh();

@@ -139,6 +139,14 @@ async function updatePiece(id, patch) {
   });
 }
 
+// Device-only settings of a piece (the zoom): stored without touching its change time and never announced, so they neither sync nor trigger a sync.
+async function setPieceLocal(id, patch) {
+  return tx(['pieces'], 'readwrite', async t => {
+    const store = t.objectStore('pieces'), cur = await req(store.get(id));
+    if (cur) store.put({ ...cur, ...patch });
+  });
+}
+
 // Removing a piece removes one placement. The stored file is deleted only when no other
 // placement still points at it (like a hard link: the data lives until its last name is gone).
 async function deletePiece(id) {
@@ -378,7 +386,7 @@ async function syncCommit(plan) {
     for (const p of plan.putPieces || []) {
       const cur = await req(ps.get(p.id));
       if ((cur ? cur.u || 0 : 0) !== (seen.pieces[p.id] || 0)) continue;
-      ps.put({ ...p, thumb: cur ? cur.thumb ?? null : null }); applied.pieces.push(p.id);
+      ps.put({ ...p, zoom: cur ? cur.zoom : undefined, thumb: cur ? cur.thumb ?? null : null });   // (zoom belongs to this device: kept as it is here) applied.pieces.push(p.id);
     }
     for (const id of plan.delPieceIds || []) {
       const cur = await req(ps.get(id));
@@ -419,7 +427,7 @@ async function requestPersistence() {
 }
 
 Object.assign(MB, {
-  listPieces, getPiece, getFile, getLayout, putLayout, getAnnotations, putAnnotations, addPiece, addLink, updatePiece, deletePiece, trashPiece, restorePiece, trashFolder, restoreFolder, deleteFolderForever, setPieceFolder, reorderPieces, loadOrders, getMeta, putMeta, deleteMeta, onChange, notifyChange: notify, syncSnapshot, syncCommit, putFileBlob, setPieceThumb,
+  listPieces, getPiece, getFile, getLayout, putLayout, getAnnotations, putAnnotations, addPiece, addLink, updatePiece, setPieceLocal, deletePiece, trashPiece, restorePiece, trashFolder, restoreFolder, deleteFolderForever, setPieceFolder, reorderPieces, loadOrders, getMeta, putMeta, deleteMeta, onChange, notifyChange: notify, syncSnapshot, syncCommit, putFileBlob, setPieceThumb,
   listFolders, addFolder, updateFolder, deleteFolder, setFolderParent, requestPersistence,
 });
 // every change to the library or the markings is announced (sync listens)
