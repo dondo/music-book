@@ -424,3 +424,15 @@ dialog#ask-dialog { width: min(420px, 92vw); }
 .big-page.show { opacity: 1; }
 /* on a touch screen there is no hover to reveal the title, so it stays visible */
 @media (hover: none) { .viewer-title { opacity: 1; } }
+
+/* a small triangle inside the grey oval, centred under (or beside) the note-shape and accidental buttons, on the edge nearest the music, pointing the way their menu opens (it stays put while the menu is open) */
+.ann-bar .ann-notes .ann-durbtn, .ann-bar .ann-notes .ann-accbtn { position: relative; height: 28px; }
+.ann-bar .ann-durbtn::after, .ann-bar .ann-accbtn::after { content: ''; position: absolute; width: 0; height: 0; border: 0 solid transparent; pointer-events: none; opacity: .75; }
+.ann-bar[data-subdir=up] .ann-notes { padding: 2px 4px 10px; }
+.ann-bar[data-subdir=down] .ann-notes { padding: 10px 4px 2px; }
+.ann-bar[data-subdir=right] .ann-notes { padding: 2px 4px 2px 10px; }
+.ann-bar[data-subdir=left] .ann-notes { padding: 2px 10px 2px 4px; }
+.ann-bar[data-subdir=up] :is(.ann-durbtn, .ann-accbtn)::after { left: 50%; bottom: -8px; margin-left: -4px; border-width: 0 4px 5px; border-bottom-color: currentColor; }
+.ann-bar[data-subdir=down] :is(.ann-durbtn, .ann-accbtn)::after { left: 50%; top: -8px; margin-left: -4px; border-width: 5px 4px 0; border-top-color: currentColor; }
+.ann-bar[data-subdir=left] :is(.ann-durbtn, .ann-accbtn)::after { top: 50%; right: -8px; margin-top: -4px; border-width: 4px 5px 4px 0; border-right-color: currentColor; }
+.ann-bar[data-subdir=right] :is(.ann-durbtn, .ann-accbtn)::after { top: 50%; left: -8px; margin-top: -4px; border-width: 4px 0 4px 5px; border-left-color: currentColor; }

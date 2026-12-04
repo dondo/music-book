@@ -386,7 +386,7 @@ async function syncCommit(plan) {
     for (const p of plan.putPieces || []) {
       const cur = await req(ps.get(p.id));
       if ((cur ? cur.u || 0 : 0) !== (seen.pieces[p.id] || 0)) continue;
-      ps.put({ ...p, zoom: cur ? cur.zoom : undefined, thumb: cur ? cur.thumb ?? null : null });   // (zoom belongs to this device: kept as it is here) applied.pieces.push(p.id);
+      ps.put({ ...p, zoom: cur ? cur.zoom : undefined, lastPage: cur ? cur.lastPage : 1, lastBlock: cur ? cur.lastBlock : undefined, thumb: cur ? cur.thumb ?? null : null });   // (zoom and position belong to this device: kept as they are here) applied.pieces.push(p.id);
     }
     for (const id of plan.delPieceIds || []) {
       const cur = await req(ps.get(id));

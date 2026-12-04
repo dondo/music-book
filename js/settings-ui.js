@@ -43,6 +43,21 @@ class SettingsUI {
     ap.append(apLabel, apSel);
     body.append(ap);
 
+    // --- Opening music (these two are kept on this device only) ---
+    body.append(el('h3', {}, 'When opening music'));
+    const posRow = el('div', { class: 'appearance' }), posSel = el('select', { id: 'set-resume' });
+    for (const [v, t] of [['first', 'On the first page'], ['remember', 'Where I left off']]) posSel.append(el('option', { value: v }, t));
+    posSel.value = this.bindings.settings.resumePosition ? 'remember' : 'first';
+    posSel.addEventListener('change', () => { this.bindings.settings.resumePosition = posSel.value === 'remember'; saveSettings(this.bindings.settings); });
+    posRow.append(el('label', { for: 'set-resume' }, 'Start:'), posSel);
+    body.append(posRow);
+    const palRow = el('label', { class: 'row' }), palBox = el('input', { type: 'checkbox' });
+    palBox.checked = this.bindings.settings.closePaletteOnOpen ?? true;
+    palBox.addEventListener('change', () => { this.bindings.settings.closePaletteOnOpen = palBox.checked; saveSettings(this.bindings.settings); });
+    palRow.append(palBox, el('span', {}, 'Close the annotation palette'));
+    body.append(palRow);
+    body.append(el('p', { class: 'muted' }, 'These settings, along with each piece\'s current zoom and place, apply to this device only.'));
+
     // --- MIDI devices ---
     const h1 = el('h3', {}, 'MIDI input');
     body.append(h1);

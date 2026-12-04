@@ -78,7 +78,7 @@ const viewer = new Viewer($('#viewer'), {
   onClose: () => { clearSession(); refreshLibrary(); },
   onOpen: saveSession,
   onAnnotate: saveSession,
-  getOptions: () => ({ autoAdvance: !!settings.autoAdvance, hideExtras: !!settings.hideExtras }),
+  getOptions: () => ({ autoAdvance: !!settings.autoAdvance, hideExtras: !!settings.hideExtras, closePaletteOnOpen: settings.closePaletteOnOpen !== false, resumePosition: !!settings.resumePosition }),
   onOptionChange: o => { Object.assign(settings, o); saveSettings(settings); },
 });
 

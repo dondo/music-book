@@ -9,7 +9,6 @@ const { readerById, getFile, getLayout, putLayout, analyzeDocument, packScreens,
 const PAD = 12;               // breathing room around the music, in CSS px
 const MIN_ZOOM = 0.3;
 const ARM_WINDOW = 20000;                  // a second turn past the end of a piece counts if it comes within this long
-const RESUME_WINDOW = 30 * 60 * 1000;      // a piece closed longer ago than this starts from the first page again
 
 class Viewer {
   constructor(root, { onClose, onOpen, onAnnotate, onPageChange, getOptions, onOptionChange } = {}) {
@@ -121,6 +120,7 @@ class Viewer {
   async _enter(piece, doc, start) {
     const old = this.doc;
     this._armed = null; this._ret = null;
+    if (this.ann.on) this._palette = true;                 // (the annotation palette was open when we left the last piece)
     if (this.piece && this.piece.id !== piece.id) this._left = { id: this.piece.id, t: Date.now() };
     this.piece = piece;
     this.doc = doc;
@@ -145,6 +145,8 @@ class Viewer {
       if (this.doc !== doc) return;
     }
     this.hideExtras = !!this.getOptions?.().hideExtras;
+    const keepPalette = !!layout && this._palette && this.getOptions?.().closePaletteOnOpen === false;   // (the setting says to leave the palette open from one piece to the next)
+    this._palette = false;
     this.zoomBox.hidden = !layout;
     this.hasExtras = !!layout && layout.blocks.some(b => b.kind === 'header' || b.kind === 'footer');
     this.zoom = Number(piece.zoom) > 0 ? piece.zoom : 1;
@@ -154,6 +156,7 @@ class Viewer {
     else if (start === 'resume') this.screen = this._screenOfPosition(piece);
     else this.screen = 0;
     await this.render();
+    if (keepPalette && this.doc === doc) this.ann.setOn(true);
     if (start === 'resume' && this.doc === doc) {          // back where it was left, not on page 1: say which page, big and briefly
       const first = this.screens[this.screen]?.[0] ?? 0, page = this.layout ? this.layout.blocks[first].p : first + 1;
       if (page > 1) this._bigPage(page);
@@ -325,7 +328,7 @@ class Viewer {
     const doc = await this._load(piece);
     this.siblings = siblings.length ? siblings : [piece];
     this.index = Math.max(0, this.siblings.findIndex(p => p.id === piece.id));
-    const l = this._left, back = resume || (l && l.id === piece.id && Date.now() - l.t < RESUME_WINDOW);
+    const back = resume || !!this.getOptions?.().resumePosition;     // (a reload puts the piece back where it was; otherwise the Start setting decides)
     await this._enter(piece, doc, back ? 'resume' : 'first');
   }
 
@@ -350,13 +353,14 @@ class Viewer {
     }
   }
 
-  nextPiece() { return this.switchPiece(1, 'first'); }
-  prevPiece() { return this.switchPiece(-1, 'first'); }
+  nextPiece() { return this.switchPiece(1, this.getOptions?.().resumePosition ? 'resume' : 'first'); }
+  prevPiece() { return this.switchPiece(-1, this.getOptions?.().resumePosition ? 'resume' : 'first'); }
 
   close() {
     if (!this.doc) return;
     this.token++;
     if (this.piece) this._left = { id: this.piece.id, t: Date.now() };
+    this._palette = !!this.ann.on;
     this.ann.detach();
     this.geom = this.base = this.view = null;
     this.doc.destroy();
@@ -410,7 +414,7 @@ class Viewer {
     const patch = { lastPage: page };
     if (this.layout) patch.lastBlock = first;
     Object.assign(this.piece, patch);
-    updatePiece(this.piece.id, patch);
+    MB.setPieceLocal(this.piece.id, patch);                 // (the place you were at is per device: not synced)
     this.onPageChange?.(this.piece, page);
   }
 

@@ -103,7 +103,7 @@ function mergeItems(local, remote, baseIds, localNewer) {
 }
 
 // ---- projecting library records ----
-const pieceV = p => { const v = { ...p }; delete v.thumb; delete v.u; delete v.zoom; return v; };   // (zoom is per device)
+const pieceV = p => { const v = { ...p }; delete v.thumb; delete v.u; delete v.zoom; delete v.lastPage; delete v.lastBlock; return v; };   // (zoom and the place you were at are per device)
 const folderV = f => { const v = { ...f }; delete v.u; return v; };
 function localRecords(snap) {
   const pieces = {}, folders = {}, orders = {};

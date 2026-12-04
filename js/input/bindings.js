@@ -17,6 +17,8 @@ const ACTIONS = [
 
 const DEFAULTS = {
   hideExtras: false,                       // hide page headers/footers (page numbers, copyright lines...)
+  closePaletteOnOpen: true,                // opening a piece closes the annotation palette (this device only)
+  resumePosition: false,                   // opening a piece goes back to where you left it, not page 1 (this device only)
   autoAdvance: false,                      // turning past the last page continues into the next piece
   midiInputs: null,                        // null = all devices, else [deviceId...]
   midiBindings: {
