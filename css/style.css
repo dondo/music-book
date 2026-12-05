@@ -436,3 +436,8 @@ dialog#ask-dialog { width: min(420px, 92vw); }
 .ann-bar[data-subdir=down] :is(.ann-durbtn, .ann-accbtn)::after { left: 50%; top: -8px; margin-left: -4px; border-width: 5px 4px 0; border-top-color: currentColor; }
 .ann-bar[data-subdir=left] :is(.ann-durbtn, .ann-accbtn)::after { top: 50%; right: -8px; margin-top: -4px; border-width: 4px 5px 4px 0; border-right-color: currentColor; }
 .ann-bar[data-subdir=right] :is(.ann-durbtn, .ann-accbtn)::after { top: 50%; left: -8px; margin-top: -4px; border-width: 4px 0 4px 5px; border-left-color: currentColor; }
+
+/* "no more" flash when Tab has reached the farthest annotation */
+.ann-nomore { position: absolute; z-index: 6; transform: translate(-50%, -50%); pointer-events: none; padding: 3px 9px; border-radius: 9px; background: rgba(30, 30, 34, .62); color: #fff; font: 600 12px/1.15 system-ui, sans-serif; text-align: center; animation: ann-nomore 1s ease-out forwards; }
+.ann-nomore[hidden] { display: none; }
+@keyframes ann-nomore { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }

@@ -41,7 +41,7 @@ const emptyFolder = $('#empty-folder');
 const statusEl = $('#status');
 const fileInput = $('#file-input');
 
-fileInput.accept = supportedExtensions().join(',');
+fileInput.accept = supportedExtensions().concat(MB.share.EXT).join(',');
 $('#formats').textContent = supportedNames();
 
 // ---------- input wiring ----------
@@ -581,7 +581,17 @@ function pieceButtons(p) {
   const copy = button('Copy to another folder (shares the same file)…', '', circleIcon('plus'));
   const move = button('Move to folder…', '', circleIcon('arrow'));
   const rename = button('Rename', '✎');
+  const share = button('Export with annotations (a .mbook file to share or send)…', '⇪');
   const del = button('Delete', '🗑');
+  share.addEventListener('click', async e => {
+    e.stopPropagation();
+    try {
+      setStatus(`Exporting “${p.title}”…`);
+      const { blob, name } = await MB.share.exportPiece(p);
+      MB.share.download(blob, name);
+      setStatus(`Exported ${name} (${(blob.size / 1048576).toFixed(1)} MB): the music with its annotations.`); clearStatusSoon(6000);
+    } catch (err) { console.error(err); setStatus(`Could not export: ${err.message || err}`, true); clearStatusSoon(9000); }
+  });
   copy.addEventListener('click', e => { e.stopPropagation(); movePiece(p, 'copy'); });
   move.addEventListener('click', e => { e.stopPropagation(); movePiece(p, 'move'); });
   rename.addEventListener('click', async e => {
@@ -592,7 +602,7 @@ function pieceButtons(p) {
   del.addEventListener('click', e => { e.stopPropagation(); removePiece(p); });
   const sep = document.createElement('span');
   sep.className = 'act-sep';
-  return [rename, sep, copy, move, del];
+  return [rename, sep, copy, move, share, del];
 }
 
 // Delete = straight to the trash (no questions asked; it can be put back from there).
@@ -1049,8 +1059,34 @@ function askDuplicates(dups, total) {
 
 // Each dropped/picked folder becomes a new library folder holding its supported files,
 // ordered by file name (natural sort, so "2 ..." comes before "10 ...").
+async function importShared(files) {                            // .mbook files: the music is added as a new piece, with its annotations
+  const bad = [];
+  for (const f of files) {
+    try {
+      setStatus(`Importing ${f.name}…`);
+      const { title, file, annotations } = await MB.share.readShared(f);
+      const r = await importBatch([file], currentFolderId, null, new Map(), new Map(), new Map());     // (always a separate copy: it never replaces the annotations already here)
+      r.problems.forEach(x => bad.push(x));
+      if (!r.added) continue;
+      const piece = (await listPieces()).filter(x => x.folderId === currentFolderId).sort((a, b) => b.added - a.added)[0];
+      await updatePiece(piece.id, { title });
+      if (annotations) await MB.putAnnotations(piece.fileId, annotations);
+    } catch (e) { console.error(e); bad.push(`${f.name}: ${e.message || 'could not be imported'}`); }
+  }
+  return bad;
+}
+
 async function importMixed(looseFiles, groups) {
   await libraryReady;
+  const shared = looseFiles.filter(MB.share.isShared);
+  if (shared.length) {
+    looseFiles = looseFiles.filter(f => !MB.share.isShared(f));
+    const bad = await importShared(shared);
+    await refreshLibrary();
+    setStatus(bad.length ? `Imported ${shared.length - bad.length} of ${shared.length} shared file${shared.length === 1 ? '' : 's'}. ${bad.join('; ')}` : `Imported ${shared.length} shared file${shared.length === 1 ? '' : 's'}, with annotations.`, !!bad.length);
+    if (!bad.length) clearStatusSoon(4000);
+    if (!looseFiles.length && !groups.length) return;
+  }
   const problems = [];
   const stats = { added: 0, linked: 0, moved: 0, removed: 0, skipped: 0 };
   let madeFolders = 0;

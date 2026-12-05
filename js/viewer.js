@@ -498,6 +498,16 @@ class Viewer {
     ctx.globalCompositeOperation = 'source-over';
     ctx.drawImage(this.base, 0, 0);
     if (this.ann.anns) MB.drawAnnotations(ctx, this.geom, this.ann.anns.items, this.layout, this.base);
+    if (window.MUSIC_BOOK_DEBUG_CUTS) {                    // (set in local.js only, so it never reaches production) a thin grey line at each cut between systems
+      ctx.save(); ctx.strokeStyle = 'rgba(120,120,120,.8)'; ctx.lineWidth = 1;
+      const bl = this.geom.blocks;
+      for (let k = 0; k + 1 < bl.length; k++) {
+        if (bl[k].p !== bl[k + 1].p) continue;
+        const y = Math.round(bl[k].top + bl[k].h) + .5;
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(this.view.width, y); ctx.stroke();
+      }
+      ctx.restore();
+    }
     if (this.ann.on) this.ann.overlay();
   }
 

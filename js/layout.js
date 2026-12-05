@@ -15,7 +15,7 @@
 //   blocks are in reading order; block i covers page p from y0 to y1 and holds `st` staves.
 //   x0..x1 is the widest horizontal extent of any ink on any page.
 
-const LAYOUT_VERSION = 8;
+const LAYOUT_VERSION = 12;
 const MAX_SIDE = 2400;       // analysis picture: longest side in pixels
 const INK = 200;             // luminance below this counts as ink
 
@@ -113,7 +113,7 @@ function scanPage(ink, W, H) {
     a.joinedBelow = rows > 0 && hit / rows >= 0.85;
   }
   findStructure(ink, W, staves);
-  return { empty: false, rowCount, W, H, box: { x0, x1, y0, y1 }, staves };
+  return { empty: false, rowCount, W, H, box: { x0, x1, y0, y1 }, staves, ink };
 }
 
 // What the eraser must leave alone: the barlines, and the clef / key signature / time signature at the start of each
@@ -240,10 +240,51 @@ function systemGapThreshold(pageScans) {
   return best >= 1.35 && gaps[at] <= 7 ? Math.sqrt(gaps[at] * gaps[at + 1]) : 0;
 }
 
+// No band between two systems is blank all the way across (pedal marks overlapping an ottava bracket, say), so find the cut by
+// "voting". Every column that is blocked on the centre row looks for the longest blank run it has in the gap and votes for the
+// point of that run nearest the centre. The votes pile up in two humps, one just under the upper system's marks and one just above
+// the lower system's. Take the taller hump, walk away from the other one, and cut under the last row that still has votes.
+// Returns the first row of the lower part (the cut), or null if the votes do not decide anything.
+function voteCut(ink, W, box, from, to) {
+  const mid = Math.round((from + to) / 2), n = to - from + 1;
+  const hist = new Int32Array(n);
+  let blocked = 0;
+  for (let x = box.x0; x <= box.x1; x++) {
+    if (!ink[mid * W + x]) continue;
+    blocked++;
+    let best = null, s0 = -1;
+    for (let y = from; y <= to + 1; y++) {
+      const blank = y <= to && !ink[y * W + x];
+      if (blank && s0 < 0) s0 = y;
+      else if (!blank && s0 >= 0) {
+        const len = y - s0, dist = mid < s0 ? s0 - mid : mid > y - 1 ? mid - (y - 1) : 0;
+        if (!best || len > best.len || (len === best.len && dist < best.dist)) best = { a: s0, b: y - 1, len, dist };
+        s0 = -1;
+      }
+    }
+    if (best) hist[Math.min(Math.max(mid, best.a), best.b) - from]++;
+  }
+  if (!blocked) return null;
+  const humps = [];                                         // maximal runs of rows that have votes
+  for (let r = 0, st = -1; r <= n; r++) {
+    if (r < n && hist[r] > 0) { if (st < 0) st = r; continue; }
+    if (st < 0) continue;
+    let pk = st;
+    for (let q = st; q < r; q++) if (hist[q] > hist[pk]) pk = q;
+    humps.push({ a: st, b: r - 1, peak: pk, h: hist[pk] });
+    st = -1;
+  }
+  if (!humps.length) return null;
+  humps.sort((p, q) => q.h - p.h);
+  const big = humps[0], other = humps[1];
+  const down = other ? other.peak < big.peak : big.peak >= mid - from;      // walk away from the other hump
+  return from + (down ? big.b + 1 : big.a);
+}
+
 // Split one page into segments [{y0,y1}] (picture pixels) that can be cut apart without touching ink.
 // Blank space between segments is dropped (a small margin is kept around each).
 function pageCuts(p, thr) {
-  const { rowCount, box, staves, H } = p;
+  const { rowCount, box, staves, H, ink, W } = p;
   const systems = groupSystems(staves, thr);
   const ds = staves.map(s => s.d).sort((x, y) => x - y);
   const d = ds.length ? ds[ds.length >> 1] : 6;
@@ -254,12 +295,25 @@ function pageCuts(p, thr) {
   const bestRun = (from, to, minLen, early = false) => {
     if (to < from) return null;
     const runs = cleanRuns(rowCount, from, to).filter(r => r.end - r.start + 1 >= minLen);
-    if (!runs.length) return null;
-    const longest = runs.reduce((a, b) => (b.end - b.start > a.end - a.start ? b : a));
+    const longest = runs.length ? runs.reduce((a, b) => (b.end - b.start > a.end - a.start ? b : a)) : null;
     if (!early) return longest;
-    // Between two systems: chord names/diagrams/tempo marks belong to the system BELOW, so take the
-    // earliest blank band that is comparable to the biggest one (not one that splits them from their staff).
-    return runs.find(r => r.end - r.start >= 0.5 * (longest.end - longest.start)) || longest;
+    // Chord names/diagrams/tempo marks belong to the system BELOW, while dynamics, rests, pedal marks and fingerings under a stave
+    // belong to the one above. Among the blank bands comparable to the biggest one, take the one nearest the midpoint between
+    // the two systems, which keeps both kinds with their own staff.
+    const mid = (from + to) / 2;
+    let pick = null;
+    if (longest) {
+      const big = runs.filter(r => r.end - r.start >= 0.5 * (longest.end - longest.start));
+      pick = big.reduce((a, b) => (Math.abs((b.start + b.end) / 2 - mid) < Math.abs((a.start + a.end) / 2 - mid) ? b : a));
+    }
+    // No good blank band: none at all, or only a thin one hugging a stave far from the middle (pedal marks sit below it, and an
+    // ottava bracket overlaps them), so it would leave things written under the upper stave on the lower one. Vote instead.
+    const poor = !pick || (pick.end - pick.start + 1 < d && Math.abs((pick.start + pick.end) / 2 - mid) > 2 * d);
+    if (poor && ink) {
+      const cut = voteCut(ink, W, box, from, to);
+      if (cut != null) return { start: cut, end: cut - 1, cut };
+    }
+    return pick;
   };
   if (systems.length) {
     const first = systems[0], last = systems[systems.length - 1];
@@ -267,7 +321,7 @@ function pageCuts(p, thr) {
     if (g) gaps.push(g);
     for (let k = 0; k + 1 < systems.length; k++) {
       g = bestRun(Math.ceil(systems[k].bottom) + 1, Math.floor(systems[k + 1].top) - 1, MIN_GAP, true);
-      if (g) gaps.push(g);                                  // none: keep the two systems together
+      if (g) gaps.push({ ...g, below: systems[k].bottom });   // none: keep the two systems together
     }
     g = bestRun(Math.ceil(last.bottom) + 1, box.y1, 3 * d);               // far-away footer
     if (g) gaps.push(g);
@@ -277,9 +331,13 @@ function pageCuts(p, thr) {
   const segs = [];
   let y0 = top;
   for (const g of gaps) {
+    if (g.cut != null) { segs.push({ y0, y1: g.cut }); y0 = g.cut; continue; }       // decided by voting: the two parts meet at the cut
     const m = Math.min(margin, (g.end - g.start + 1) / 2 - 0.5);
-    segs.push({ y0, y1: g.start + m });
-    y0 = g.end + 1 - m;
+    // Under a system there is room for what gets written there (fingerings sit a few staff spaces below the staff), so the cut
+    // goes that far down when the blank band allows, and never into the ink of the next system (the next one then starts where this one ends).
+    const y1 = g.below != null ? Math.min(Math.max(g.start + m, g.below + 6.5 * d), g.end + 1 - 0.4 * d) : g.start + m;
+    segs.push({ y0, y1 });
+    y0 = Math.max(g.end + 1 - m, y1);                       // (the next system's own top margin gives way if the cut went lower)
   }
   segs.push({ y0, y1: bottom });
   const out = segs.filter(x => x.y1 - x.y0 > 0.5);

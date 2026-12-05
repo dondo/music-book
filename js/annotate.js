@@ -518,7 +518,8 @@ class Annotator {
     this.nudgers = el(`<div class="ann-nudgers" hidden>${[['0,-1', 'up', 'Nudge up ( ↑ )'], ['0,1', 'down', 'Nudge down ( ↓ )'], ['-1,0', 'left', 'Nudge left ( ← )'], ['1,0', 'right', 'Nudge right ( → )']]
       .map(([d, k, t]) => `<button type="button" data-nudge="${d}" title="${t}" aria-label="${t}">${ICONS[k]}</button>`).join('')}</div>`);
     this.sub = el('<div class="ann-submenu" role="menu" hidden></div>');
-    root.append(this.layer, this.bar, this.pop, this.menu, this.sub, this.nudgers);
+    this.nomore = el('<div class="ann-nomore" hidden>no<br>more</div>');
+    root.append(this.layer, this.bar, this.pop, this.menu, this.sub, this.nudgers, this.nomore);
     this.input = this.pop.querySelector('input');
 
     try { const d = localStorage.getItem('mb-ann-dock'); this.dock = DOCKS.includes(d) ? d : 'bottom'; } catch { this.dock = 'bottom'; }
@@ -913,7 +914,7 @@ class Annotator {
     if (st.rect) {
       const r = st.rect, lr = this.layer.getBoundingClientRect();
       r.x1 = e.clientX - lr.left; r.y1 = e.clientY - lr.top;
-      if (pt && pt.p === r.p) r.b = [pt.x, pt.y];
+      this._rectTo(e);
       this._clearHint(); return;
     }
     if (st.start && pt && Math.hypot(pt.cx - st.start.cx, pt.cy - st.start.cy) > 6) st.moved = true;
@@ -958,7 +959,7 @@ class Annotator {
       if (!st.moved) { if (pt) this._removeHighlightAt(pt, op); }
       else this._addHighlight(st.start, pt || st.last, op);
     } else if (tool === 'erase') {
-      if (st.rect) this._finishRect(st); else this._finishErase(st);
+      if (st.rect) { this._rectTo(e, st.rect); this._finishRect(st); } else this._finishErase(st);
     } else if (tool === 'move') {
       if (st.deselect) {
         const gone = new Set(st.deselect.map(i => i.id));
@@ -1137,9 +1138,10 @@ class Annotator {
     let px, bpx = null;
     try { px = view.getContext('2d').getImageData(x0, y0, w, h).data; } catch { return []; }
     try { if (baseCv) bpx = baseCv.getContext('2d').getImageData(x0, y0, w, h).data; } catch {}
-    const N = w * h, lum = new Uint8Array(N), ink = new Uint8Array(N), nw = new Uint8Array(N), fr = new Uint8Array(N), bnw = new Uint8Array(N);
+    const N = w * h, lum = new Uint8Array(N), ink = new Uint8Array(N), nw = new Uint8Array(N), fr = new Uint8Array(N), bnw = new Uint8Array(N), blum = new Uint8Array(N);   // blum: the clean page, which is what a line is copied back from (the view may already have a neighbour rubbed out)
     for (let i = 0; i < N; i++) {
       const l = px[i * 4 + 3] > 40 ? Math.round(px[i * 4] * 0.299 + px[i * 4 + 1] * 0.587 + px[i * 4 + 2] * 0.114) : 255;
+      blum[i] = bpx ? (bpx[i * 4 + 3] > 40 ? Math.round(bpx[i * 4] * 0.299 + bpx[i * 4 + 1] * 0.587 + bpx[i * 4 + 2] * 0.114) : 255) : l;
       lum[i] = l; ink[i] = l < 150 ? 1 : 0; nw[i] = l < 240 ? 1 : 0; fr[i] = l < 252 ? 1 : 0;
       if (bpx) bnw[i] = bpx[i * 4 + 3] > 40 && bpx[i * 4] * 0.299 + bpx[i * 4 + 1] * 0.587 + bpx[i * 4 + 2] * 0.114 < 240 ? 1 : 0; else bnw[i] = nw[i];
     }
@@ -1148,7 +1150,7 @@ class Annotator {
     const cands = [];
     // A solid head under the pointer, found by laying the real head outline on the pitch grid (so a head with a stem, beam, flag or a
     // chord neighbour is still found): the outline must be nearly all ink and have little ink hugging it outside.
-    let solidFound = false;
+    let solidFound = false, ownedBySolid = null;                // ownedBySolid(X, Y): is this pixel inside a solid head found beside the pointer? (an open head touching it must not take its ink)
     if (single) {
       const sc = ds / 250, hwq = HEAD_WH['4'][0], hq = headPath('4');
       const hc = headCtx || (headCtx = document.createElement('canvas').getContext('2d'));
@@ -1183,6 +1185,10 @@ class Annotator {
       for (const f of found) if (!good.some(o => Math.abs(o.oy - f.oy) < 0.8 * ds && Math.abs(o.ox - f.ox) < 0.7 * ds)) good.push(f);
       const dn = f => ((cx - f.ox) / (0.75 * ds)) ** 2 + ((cy - f.oy) / (0.54 * ds)) ** 2;
       const mine = good.filter(f => dn(f) <= 1.4).sort((a, c) => dn(a) - dn(c))[0];
+      if (good.length) {
+        hc.lineWidth = 44;
+        ownedBySolid = (X, Y) => { for (const o of good) { const lx = (X - o.ox) / sc + hwq / 2, ly = (Y - o.oy) / sc; if (hc.isPointInPath(hq, lx, ly) || hc.isPointInStroke(hq, lx, ly)) return true; } return false; };
+      }
       if (mine) {
         solidFound = true;
         const fctx0 = fatCtx || (fatCtx = document.createElement('canvas').getContext('2d'));
@@ -1197,7 +1203,7 @@ class Annotator {
           if (good.length > 1 && nearest(X + 0.5, Y + 0.5) !== mine) continue;
           reg.push(yy * w + xx);
         }
-        if (reg.length > 8) cands.push({ kind: 'h', reg, over: true, whole: false, ox: mine.ox, oy: mine.oy, edge: (X, Y) => (ink[(Math.floor(Y) - y0) * w + (Math.floor(X) - x0)] ? inO(hc, X, Y, mine) : inO(fctx0, X, Y, mine)) && (good.length < 2 || nearest(X, Y) === mine) });
+        if (reg.length > 8) cands.push({ kind: 'h', tpl: true, reg, over: true, whole: false, ox: mine.ox, oy: mine.oy, edge: (X, Y) => (ink[(Math.floor(Y) - y0) * w + (Math.floor(X) - x0)] ? inO(hc, X, Y, mine) : inO(fctx0, X, Y, mine)) && (good.length < 2 || nearest(X, Y) === mine) });
       }
     }
     // heads
@@ -1277,6 +1283,11 @@ class Annotator {
         }
       }
     }
+    if (ownedBySolid && !solidFound) for (const c of cands) {       // an open head (half or whole note) that touches a solid head leaves that head's ink alone
+      if (c.tpl) continue;
+      c.reg = c.reg.filter(j => !ownedBySolid((j % w) + x0 + 0.5, ((j / w) | 0) + y0 + 0.5));
+    }
+    for (let i = cands.length - 1; i >= 0; i--) if (cands[i].kind === 'h' && cands[i].reg.length <= 8) cands.splice(i, 1);
     // accidentals
     if (stf) {
       const thD = Math.max(stf.th * S, 1), ink2 = ink.slice(), lineY = [];
@@ -1390,13 +1401,14 @@ class Annotator {
           for (let yy = Math.max(0, Math.ceil(yc - band)); yy <= Math.min(h - 1, Math.floor(yc + band)); yy++) if (ext[yy]) { lo = Math.min(lo, ext[yy][0]); hi = Math.max(hi, ext[yy][1]); }
           if (hi < 0) continue;
           // a clean bit of the line to copy: two columns, one each side of the symbol, that look alike and hold a line
-          const prof = xs => { const o = []; for (let yy = Math.floor(yc - band); yy <= Math.ceil(yc + band); yy++) o.push(xs >= 0 && xs < w && yy >= 0 && yy < h ? lum[yy * w + xs] : 255); return o; };
+          const prof = xs => { const o = []; for (let yy = Math.floor(yc - band); yy <= Math.ceil(yc + band); yy++) o.push(xs >= 0 && xs < w && yy >= 0 && yy < h ? blum[yy * w + xs] : 255); return o; };
           let src = null;
           for (const o of [14, 11, 8, 6, 4, 3]) {
             const L = lo - o, R = hi - 1 + o;
             if (L < 0 || R >= w) continue;
             const pL = prof(L), pR = prof(R);
-            if (Math.min(...pL) < 150 && pL.every((v, i) => Math.abs(v - pR[i]) <= 14)) { src = L; break; }
+            const thin = pr => pr.filter(v => v < 200).length <= thD2 + 2.5;   // a line, not a notehead's ink (an erased neighbour's head still sits in the page raster)
+            if (Math.min(...pL) < 150 && thin(pL) && thin(pR) && pL.every((v, i) => Math.abs(v - pR[i]) <= 14)) { src = L; break; }
           }
           if (src == null) {                                                  // a short ledger line has only a stub left beside the gap: take that
             const clean = xs => { if (xs < 0 || xs >= w) return false; const pr = prof(xs); return Math.min(...pr) < 150 && pr.filter(v => v < 200).length <= thD2 + 2.5; };
@@ -1404,7 +1416,7 @@ class Annotator {
           }
           const real = k >= 0 && k < s2.n;
           if (!real && src != null) {                                        // a ledger line must really be one there: a thin dark bar with white right above and below it
-            const at2 = yy => (src >= 0 && src < w && yy >= 0 && yy < h ? lum[yy * w + src] : 255);
+            const at2 = yy => (src >= 0 && src < w && yy >= 0 && yy < h ? blum[yy * w + src] : 255);
             let r1 = null, r2 = null;                                        // the dark bar in that column near the line's place
             for (let yy = Math.floor(yc - band) - 1; yy <= Math.ceil(yc + band) + 1; yy++) if (at2(yy) < 150) { if (r1 == null) r1 = yy; r2 = yy; }
             const okL = r1 != null && r2 - r1 + 1 <= Math.ceil(thD2) + 1 && at2(r1 - 2) > 235 && at2(r2 + 2) > 235;
@@ -1464,6 +1476,19 @@ class Annotator {
   }
 
   // ⌘-drag: one whiteout rectangle (everything in it goes, the staff lines, barlines and clef/key are put back as always, and my own notes and fingerings in it are removed)
+  // The far corner of a ⌘-drag rectangle, in page units on the page it started on: wherever the pointer is, even off the music,
+  // between systems or over another page, it is clamped onto that page (so a drag past the edge erases right up to the edge).
+  _rectTo(e, r = this.st && this.st.rect) {
+    const g = this.v.geom, view = this.v.view;
+    if (!r || !g || !view) return;
+    const bl = g.blocks.filter(k => k.p === r.p); if (!bl.length) return;
+    const vr = view.getBoundingClientRect(), cs = g.S / g.dpr;
+    const cx = Math.min(Math.max(e.clientX - vr.left, 0), vr.width), cy = e.clientY - vr.top;
+    const first = bl[0], last = bl[bl.length - 1];
+    const cyc = Math.min(Math.max(cy, first.top / g.dpr), (last.top + last.h) / g.dpr - 1e-6);
+    const b = bl.find(k => cyc >= k.top / g.dpr && cyc < (k.top + k.h) / g.dpr) || last;
+    r.b = [g.x0 + cx / cs, b.y0 + (cyc - b.top / g.dpr) / cs];
+  }
   _finishRect(st) {
     const r = st.rect, A = this.anns, R1 = v => Math.round(v * 10) / 10;
     const x0 = Math.min(r.a[0], r.b[0]), x1 = Math.max(r.a[0], r.b[0]), y0 = Math.min(r.a[1], r.b[1]), y1 = Math.max(r.a[1], r.b[1]);
@@ -2033,6 +2058,80 @@ class Annotator {
     this.v.paint();
   }
 
+  // Tab walks the annotations on the screen in reading order: measure by measure along a system (left to right, then on to the next system
+  // down the page); within a measure, stave by stave from the top; within a stave, beat by beat (annotations lined up one above another
+  // are one beat, taken top to bottom). Shift-Tab goes the other way. At either end it just says "no more".
+  _readingOrder() {
+    const g = this.v.geom, L = this.layout; if (!g || !L) return [];
+    const units = new Map();
+    for (const it of this.anns.items) {
+      const k = it.t === 'hl' && it.gid ? 'g' + it.gid : it.id;
+      if (!units.has(k)) units.set(k, []);
+      units.get(k).push(it);
+    }
+    const rows = [], sysInfo = new Map();
+    const info = bi => {                                                    // a system: its staves (top to bottom) and where its measures break
+      if (sysInfo.has(bi)) return sysInfo.get(bi);
+      const b = g.blocks[bi];
+      const sv = stavesOn(L, b.p).filter(s => s.top + (s.n - 1) * s.d / 2 >= b.y0 && s.top + (s.n - 1) * s.d / 2 <= b.y1).sort((a, c) => a.top - c.top);
+      const d = sv.length ? sv[0].d : typicalD(L, b.p), cut = [];
+      for (const s of sv) for (const [x0, x1] of s.bars || []) cut.push((x0 + x1) / 2);
+      cut.sort((a, c) => a - c);
+      const bars = [];
+      for (const x of cut) if (!bars.length || x - bars[bars.length - 1] > 1.5 * d) bars.push(x);
+      const r = { sv, d, bars };
+      sysInfo.set(bi, r); return r;
+    };
+    for (const its of units.values()) {
+      let at = null;                                                        // the piece of it that is on this screen
+      for (const it of its) {
+        const bx = this._boxOf(it), x = (bx.x0 + bx.x1) / 2, y = (bx.y0 + bx.y1) / 2;
+        let bi = -1;                                                        // the cut line between two blocks is where one system ends and the next begins
+        g.blocks.forEach((k, j) => {
+          if (k.p !== it.p || bi >= 0) return;
+          const nx = g.blocks[j + 1], cut = nx && nx.p === k.p ? (k.y1 + nx.y0) / 2 : k.y1 + 1;
+          const pv = g.blocks[j - 1], from = pv && pv.p === k.p ? (pv.y1 + k.y0) / 2 : k.y0 - 1;
+          if (y >= from && y < cut) bi = j;
+        });
+        if (bi >= 0) { at = { it, x, y, bi }; break; }
+      }
+      if (!at) continue;
+      const S = info(at.bi);
+      let st = 0, best = Infinity;
+      S.sv.forEach((s, k) => { const bot = s.top + (s.n - 1) * s.d, dist = at.y < s.top ? s.top - at.y : at.y > bot ? at.y - bot : 0; if (dist < best) { best = dist; st = k; } });
+      const m = S.bars.filter(x => x < at.x - 0.5 * S.d).length;
+      rows.push({ its, bi: at.bi, st, m, x: at.x, y: at.y, d: S.d });
+    }
+    rows.sort((a, c) => a.bi - c.bi || a.m - c.m || a.st - c.st || a.x - c.x || a.y - c.y);
+    let beat = -1, last = null;                                             // beats: annotations lined up (within about a note's width) form one, anchored on its leftmost
+    for (const r of rows) {
+      if (!last || last.bi !== r.bi || last.m !== r.m || last.st !== r.st || r.x - last.ax > 0.9 * r.d) { beat++; r.ax = r.x; last = r; } else r.ax = last.ax;
+      r.beat = beat;
+    }
+    rows.sort((a, c) => a.beat - c.beat || a.y - c.y);
+    return rows;
+  }
+
+  _tabSel(back) {
+    const order = this._readingOrder(), cur = new Set((this.sel || []).map(i => i.id));
+    let at = -1;
+    order.forEach((r, k) => { if (r.its.some(i => cur.has(i.id))) at = back ? (at < 0 ? k : Math.min(at, k)) : Math.max(at, k); });
+    const nx = back ? at - 1 : at + 1;
+    if (nx < 0 || nx >= order.length || (back && at < 0)) { this._noMore(); return; }
+    this.sel = order[nx].its;
+    this._refresh(); this.v.paint();
+  }
+
+  // A brief, faint "no more" over the selected annotation.
+  _noMore() {
+    const fr = (this.sel || []).map(i => this._frameOf(i)).filter(Boolean), n = this.nomore;
+    if (!fr.length || !n) return;
+    const x = (Math.min(...fr.map(f => f.x0)) + Math.max(...fr.map(f => f.x1))) / 2, y = (Math.min(...fr.map(f => f.y0)) + Math.max(...fr.map(f => f.y1))) / 2;
+    n.style.left = x + 'px'; n.style.top = y + 'px';
+    n.hidden = false; n.style.animation = 'none'; void n.offsetWidth; n.style.animation = '';
+    clearTimeout(this._nmT); this._nmT = setTimeout(() => { n.hidden = true; }, 1000);
+  }
+
   // Keys for a selected annotation (the global handler asks us first, so arrows nudge instead of turning pages).
   handleKey(e) {
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
@@ -2046,6 +2145,7 @@ class Annotator {
     if (tool && !e.repeat) { if (!this.menu.hidden) this._closeMenu(); this._selectTool(tool); this._clearHint(); return true; }
     if (tool) return true;
     if (this.tool !== 'move' || !this.sel) return false;
+    if (e.key === 'Tab') { this._tabSel(e.shiftKey); return true; }
     const dirs = { ArrowLeft: '-1,0', ArrowRight: '1,0', ArrowUp: '0,-1', ArrowDown: '0,1' };
     if (dirs[e.key]) { this._nudgeBy(dirs[e.key], e.shiftKey); return true; }
     if (e.key === 'Delete' || e.key === 'Backspace') { this._deleteSel(); return true; }
