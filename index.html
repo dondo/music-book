@@ -9,7 +9,7 @@
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <script>try { var t = localStorage.getItem("mb-theme"); if (t === "light" || t === "auto") document.documentElement.setAttribute("data-theme", t); } catch (e) { }</script>
-  <link rel="stylesheet" href="css/style.css?v=e025bee">
+  <link rel="stylesheet" href="css/style.css?v=0e84bf3">
 </head>
 <body>
   <main id="library">
@@ -21,12 +21,17 @@
         <button id="folder-delete" type="button" title="Delete folder" aria-label="Delete folder">🗑</button>
       </span>
       <div class="spacer"></div>
-      <button id="empty-trash-btn" type="button" class="danger" hidden>Empty trash</button>
-      <button id="new-folder-btn" type="button">+ New folder</button>
-      <button id="upload-folder-btn" type="button" class="primary">+ Add folder</button>
-      <button id="upload-btn" type="button" class="primary">+ Add music</button>
-      <button id="sync-btn" type="button" title="Sync across devices" aria-label="Sync across devices"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.6 4.8 4.8 0 0 1 17.5 18z"/></svg><span class="sync-dot" hidden></span></button>
-      <button id="settings-btn" type="button" title="MIDI &amp; page-turn settings" aria-label="Settings">⚙</button>
+      <div class="top-actions">
+        <button id="empty-trash-btn" type="button" class="danger" hidden>Empty trash</button>
+        <button id="new-folder-btn" type="button">+ New folder</button>
+        <button id="upload-folder-btn" type="button" class="primary">+ Add folder</button>
+        <button id="upload-btn" type="button" class="primary">+ Add music</button>
+      </div>
+      <div class="top-tools">
+        <button id="sync-btn" type="button" title="Sync across devices" aria-label="Sync across devices"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.6 4.8 4.8 0 0 1 17.5 18z"/></svg><span class="sync-dot" hidden></span></button>
+        <button id="settings-btn" type="button" title="MIDI &amp; page-turn settings" aria-label="Settings">⚙</button>
+        <button id="folder-close" type="button" title="Close this folder (Esc)" aria-label="Close folder" hidden>×</button>
+      </div>
     </header>
 
     <p id="status" hidden></p>
@@ -62,15 +67,20 @@
   <div id="viewer" hidden>
     <div class="stage"></div>
     <div class="gutter gutter-top" aria-hidden="true"></div><div class="gutter gutter-bottom" aria-hidden="true"></div>
-    <div class="viewer-head"><div class="viewer-title"></div>
-      <button class="extras-toggle" type="button" title="Hide headers and footers" aria-label="Hide headers and footers" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 2.5h9l4 4v15h-13z"/><path d="M14.5 2.5v4h4"/><rect class="hf" x="8" y="7" width="4" height="2.6" rx=".4"/><rect class="hf" x="8" y="15.5" width="8" height="2.6" rx=".4"/></svg></button>
-    </div>
     <button class="piece-prev" type="button" title="Previous piece ( [ )" aria-label="Previous piece" hidden>⏮</button>
     <button class="piece-next" type="button" title="Next piece ( ] )" aria-label="Next piece" hidden>⏭</button>
-    <div class="zoom" role="group" aria-label="Zoom">
-      <button class="zoom-out" type="button" title="Show one line less of music ( - )" aria-label="Show one line less of music">−</button>
-      <button class="zoom-label" type="button" title="Make the music as big as possible ( 0 )" aria-label="Make the music as big as possible"><span class="sr">100%</span></button>
-      <button class="zoom-in" type="button" title="Show one more line of music ( + )" aria-label="Show one more line of music">+</button>
+    <button class="viewer-settings" type="button" title="Music settings" aria-label="Music settings" aria-haspopup="true" aria-expanded="false">⚙</button>
+    <div class="viewer-menu" role="dialog" aria-label="Music settings" hidden>
+      <div class="vm-title"></div>
+      <div class="vm-row vm-zoom"><span>Staves on screen</span>
+        <div class="zoom" role="group" aria-label="Zoom">
+          <button class="zoom-out" type="button" title="Show one line less of music ( - )" aria-label="Show one line less of music">−</button>
+          <button class="zoom-label" type="button" title="Make the music as big as possible ( 0 )" aria-label="Make the music as big as possible"><span class="sr">100%</span></button>
+          <button class="zoom-in" type="button" title="Show one more line of music ( + )" aria-label="Show one more line of music">+</button>
+        </div>
+      </div>
+      <label class="vm-row vm-extras" hidden><span>Show headers and footers</span><input class="extras-check" type="checkbox" checked></label>
+      <button class="vm-download" type="button" title="Download this piece with its annotations (a .mbook file)">Download (with annotations)</button>
     </div>
     <button class="close" type="button" aria-label="Close music" title="Close (Esc)">×</button>
     <div class="busy" hidden></div>
@@ -119,23 +129,23 @@
   <div id="drop-hint">Drop to add to library</div>
 
   <script src="vendor/pdfjs/pdf.min.js"></script>
-  <script src="js/version.js?v=e025bee"></script>
-  <script src="js/namespace.js?v=e025bee"></script>
-  <script src="js/library.js?v=e025bee"></script>
-  <script src="js/readers/pdf-reader.js?v=e025bee"></script>
-  <script src="js/readers/image-reader.js?v=e025bee"></script>
-  <script src="js/readers/index.js?v=e025bee"></script>
-  <script src="js/input/midi.js?v=e025bee"></script>
-  <script src="js/input/bindings.js?v=e025bee"></script>
-  <script src="js/layout.js?v=e025bee"></script>
-  <script src="js/annotate.js?v=e025bee"></script>
-  <script src="js/viewer.js?v=e025bee"></script>
-  <script src="js/theme.js?v=e025bee"></script>
-  <script src="js/share.js?v=e025bee"></script>
-  <script src="js/sync.js?v=e025bee"></script>
-  <script src="js/sync-ui.js?v=e025bee"></script>
-  <script src="js/settings-ui.js?v=e025bee"></script>
-  <script src="js/app.js?v=e025bee"></script>
+  <script src="js/version.js?v=0e84bf3"></script>
+  <script src="js/namespace.js?v=0e84bf3"></script>
+  <script src="js/library.js?v=0e84bf3"></script>
+  <script src="js/readers/pdf-reader.js?v=0e84bf3"></script>
+  <script src="js/readers/image-reader.js?v=0e84bf3"></script>
+  <script src="js/readers/index.js?v=0e84bf3"></script>
+  <script src="js/input/midi.js?v=0e84bf3"></script>
+  <script src="js/input/bindings.js?v=0e84bf3"></script>
+  <script src="js/layout.js?v=0e84bf3"></script>
+  <script src="js/annotate.js?v=0e84bf3"></script>
+  <script src="js/viewer.js?v=0e84bf3"></script>
+  <script src="js/theme.js?v=0e84bf3"></script>
+  <script src="js/share.js?v=0e84bf3"></script>
+  <script src="js/sync.js?v=0e84bf3"></script>
+  <script src="js/sync-ui.js?v=0e84bf3"></script>
+  <script src="js/settings-ui.js?v=0e84bf3"></script>
+  <script src="js/app.js?v=0e84bf3"></script>
   <script>
     // local.js exists only on the author's machine (it is in .gitignore): if it loads, say so in the header and the tab title
     (function () {

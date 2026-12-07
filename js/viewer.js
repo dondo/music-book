@@ -18,12 +18,16 @@ class Viewer {
     this.root = root;
     this.stage = root.querySelector('.stage');
     this.indicator = root.querySelector('.page-indicator');
-    this.titleEl = root.querySelector('.viewer-title');
+    this.titleEl = root.querySelector('.vm-title');
     this.prevBtn = root.querySelector('.piece-prev');
     this.nextBtn = root.querySelector('.piece-next');
     this.zoomBox = root.querySelector('.zoom');
     this.zoomLabel = root.querySelector('.zoom-label');
-    this.extrasBtn = root.querySelector('.extras-toggle');
+    this.extrasBox = root.querySelector('.extras-check');
+    this.extrasRow = root.querySelector('.vm-extras');
+    this.menu = root.querySelector('.viewer-menu');
+    this.menuBtn = root.querySelector('.viewer-settings');
+    this.downloadBtn = root.querySelector('.vm-download');
     this.busyEl = root.querySelector('.busy');
     this.piece = null;
     this.doc = null;
@@ -57,7 +61,15 @@ class Viewer {
     root.querySelector('.zoom-in').addEventListener('click', e => { e.stopPropagation(); this.zoomBy(1 / 1.15); });   // + = one more line of music (smaller)
     root.querySelector('.zoom-out').addEventListener('click', e => { e.stopPropagation(); this.zoomBy(1.15); });       // − = one line fewer (bigger)
     this.zoomLabel.addEventListener('click', e => { e.stopPropagation(); this.showOne(); });
-    this.extrasBtn.addEventListener('click', e => { e.stopPropagation(); this.toggleExtras(); });
+    this.extrasBox.addEventListener('change', async () => { await this.toggleExtras(); this.updateZoomLabel(); this.extrasBox.blur(); });     // (takes effect at once; the menu stays open)
+    this.menuBtn.addEventListener('click', e => { e.stopPropagation(); this.menu.hidden ? this.openMenu() : this.closeMenu(); });
+    this.downloadBtn.addEventListener('click', e => { e.stopPropagation(); this.download(); });
+    // a press anywhere else closes the menu, and is not also a page turn
+    document.addEventListener('pointerdown', e => {
+      if (this.menu.hidden || this.menu.contains(e.target) || this.menuBtn.contains(e.target)) return;
+      this.closeMenu();
+      if (this.stage.contains(e.target)) e.stopPropagation();
+    }, true);
 
     // tap zones: left third = previous, the rest = next. A horizontal swipe (finger or mouse drag) changes piece:
     // left = next, right = previous.
@@ -138,7 +150,7 @@ class Viewer {
     this.screens = [];
     this.cache.clear();
     old?.destroy();
-    this.titleEl.textContent = piece.title;
+    this.titleEl.textContent = '“' + piece.title + '”';
     this.updateNav();
     this.root.hidden = false;
     document.body.classList.add('viewing');
@@ -320,9 +332,7 @@ class Viewer {
   }
 
   updateZoomLabel() {
-    this.extrasBtn.setAttribute('aria-pressed', this.hideExtras ? 'true' : 'false');
-    this.extrasBtn.title = this.hideExtras ? 'Show headers and footers' : 'Hide headers and footers';
-    this.extrasBtn.setAttribute('aria-label', this.extrasBtn.title);
+    this.extrasBox.checked = !this.hideExtras;
     // The middle button shows how many staves (systems of music) are on screen; a click goes to exactly one, and another back again.
     const n = this.layout ? (this.n || 1) : 1;
     this.zoomLabel.innerHTML = `<span class="count">${n}</span><span class="sr">${Math.round(this.zoom * 100)}%</span>`;
@@ -332,6 +342,27 @@ class Viewer {
     this.zoomBox.hidden = !this.layout;
     this.root.querySelector('.zoom-in').disabled = !this.layout || n >= (this.levels?.length || 1);     // + : every staff is already on screen / too small
     this.root.querySelector('.zoom-out').disabled = !this.layout || n <= 1;                              // − : already one staff
+  }
+
+  // The music-settings menu (the ⚙ beside the close button): the title, headers/footers, zoom, and a download.
+  openMenu() { this.menu.hidden = false; this.menuBtn.setAttribute('aria-expanded', 'true'); }
+  closeMenu() { this.menu.hidden = true; this.menuBtn.setAttribute('aria-expanded', 'false'); }
+  get menuOpen() { return !this.menu.hidden; }
+
+  // Save the piece with its annotations as a .mbook file (the same export the library's ⇪ button makes).
+  async download() {
+    if (!this.piece || this.downloadBtn.disabled) return;
+    const label = this.downloadBtn.textContent;
+    const say = t => { this.downloadBtn.textContent = t; };
+    this.downloadBtn.disabled = true; say('Preparing…');
+    try {
+      const { blob, name } = await MB.share.exportPiece(this.piece);
+      MB.share.download(blob, name);
+      say('Downloaded ✓');
+    } catch (err) {
+      console.error(err); say('Could not download');
+    }
+    setTimeout(() => { say(label); this.downloadBtn.disabled = false; }, 2200);
   }
 
   async toggleExtras() {
@@ -430,6 +461,7 @@ class Viewer {
     this.piece = null;
     this.siblings = [];
     this.cache.clear(); this._pre = null;
+    this.closeMenu();
     this._setBusy(null);
     this.stage.replaceChildren();
     this.root.hidden = true;
@@ -673,7 +705,7 @@ class Viewer {
   }
 
   // The headers/footers button sits beside the title; it shows whenever the piece has headers or footers.
-  _placeExtras() { this.extrasBtn.hidden = !(this.hasExtras && this.layout); }
+  _placeExtras() { this.extrasRow.hidden = !(this.hasExtras && this.layout); }
 
   // Redraw the current screen: the music, then the annotations on top.
   paint() {
@@ -701,6 +733,7 @@ class Viewer {
 
   // Esc goes up one level: close the fingering box, then leave annotating, then close the music.
   handleEscape() {
+    if (this.menuOpen) { this.closeMenu(); return; }
     if (this.ann.escape()) return;
     this.close();
   }

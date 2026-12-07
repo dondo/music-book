@@ -107,7 +107,7 @@ function goUp() {
 
 window.addEventListener('keydown', e => {
   if (document.querySelector('dialog[open]')) return;          // dialogs handle Esc themselves
-  if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '')) {
+  if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !(/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '') && e.target.type !== 'checkbox')) {
     e.preventDefault();
     goUp();
     return;
@@ -123,7 +123,7 @@ window.addEventListener('keydown', e => {
     }
     return;
   }
-  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '')) return;          // typing a fingering etc.
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '') && e.target.type !== 'checkbox') return;          // typing a fingering etc.
   if (viewer.ann.handleKey(e)) { e.preventDefault(); return; }               // Move tool: arrows nudge, Delete deletes
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z' && viewer.ann.on) {
     e.preventDefault(); viewer.annotateUndo(); return;
@@ -155,6 +155,22 @@ window.addEventListener('keydown', e => {
 });
 
 $('#settings-btn').addEventListener('click', () => settingsUI.open());
+$('#folder-close').addEventListener('click', goUp);
+
+// The header is one line when it fits; when it doesn't, + New folder / + Add folder / + Add music drop below the path and the
+// sync, settings and close buttons stay at the top right.
+function fitTopbar() {
+  const tb = document.querySelector('.topbar');
+  if (!tb || !tb.offsetParent) return;
+  tb.classList.remove('stacked');
+  tb.classList.add('measuring');                                  // (everything at its natural width, on one line)
+  const over = tb.scrollWidth > tb.clientWidth + 1;
+  tb.classList.remove('measuring');
+  tb.classList.toggle('stacked', over);
+  document.documentElement.style.setProperty('--topbar-h', tb.offsetHeight + 'px');
+}
+window.addEventListener('resize', fitTopbar);
+document.fonts?.ready.then(fitTopbar);
 
 // ---------- library state ----------
 let pieces = [];                // live pieces only
@@ -246,6 +262,7 @@ function render() {
   const folder = inTrash ? null : currentFolder();
   renderCrumb(folder);
   $('#folder-actions').hidden = !folder;
+  $('#folder-close').hidden = !folder;                          // (the ⌧ that goes up a level; Esc does the same)
   $('#new-folder-btn').hidden = inTrash;
   $('#upload-btn').hidden = $('#upload-folder-btn').hidden = inTrash;
   $('#empty-trash-btn').hidden = !(inTrash && trashItemCount());
@@ -255,6 +272,7 @@ function render() {
   badge.hidden = !trashed.length;
   badge.textContent = trashed.length;
   $('#empty-trash').hidden = !(inTrash && !trashItemCount());
+  fitTopbar();
 
   if (inTrash) {
     grid.hidden = true;
