@@ -90,12 +90,14 @@ body.dragging #drop-hint { display: grid; }
 #viewer[hidden] { display: none; }
 .stage { position: absolute; inset: 0; display: grid; place-items: center; cursor: pointer; user-select: none;
   touch-action: pan-y; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.gutter { position: absolute; left: 0; right: 0; height: 64px; pointer-events: none; z-index: 1; }   /* hints for the one-staff scroll bands (see GUTTER in viewer.js) */
+.gutter-top { top: 0; background: linear-gradient(rgba(128, 128, 128, .28), rgba(128, 128, 128, 0)); }
+.gutter-bottom { bottom: 0; background: linear-gradient(rgba(128, 128, 128, 0), rgba(128, 128, 128, .28)); }
 .stage canvas.page { background: #fff; display: block; box-shadow: 0 2px 18px rgba(0, 0, 0, .5); }
 .zoom { position: absolute; top: max(10px, env(safe-area-inset-top)); right: calc(max(12px, env(safe-area-inset-right)) + 50px);
-  display: flex; gap: 4px; z-index: 2; opacity: .35; transition: opacity .2s; }
+  display: flex; gap: 4px; z-index: 2; opacity: .85; transition: opacity .2s; }
 .zoom:focus-within { opacity: 1; }
 .zoom[hidden] { display: none; }
-#viewer:not(.annotating) .zoom { display: none; }          /* the zoom buttons belong with the annotation palette */
 .zoom button:disabled { opacity: .3; cursor: default; }
 .zoom button { height: 40px; min-width: 40px; padding: 0 10px; border-radius: 20px; font-size: 20px; line-height: 1;
   background: var(--float); border-color: var(--float-line); }
@@ -110,6 +112,7 @@ body.dragging #drop-hint { display: grid; }
 .extras-toggle[hidden] { display: none; }
 .extras-toggle .hf { fill: var(--accent); stroke: var(--accent); stroke-width: 1; }
 .extras-toggle[aria-pressed=true] .hf { fill: none; stroke-dasharray: 1.6 1.4; stroke-width: 1.1; }   /* hidden: hollow, dashed */
+.zoom .zoom-label .count { font-size: 18px; font-weight: 600; }
 .zoom .zoom-label { min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .busy { position: absolute; inset: 0; display: grid; place-items: center; z-index: 3; color: #fff; font-size: 16px;
@@ -144,6 +147,15 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 .binding { display: grid; grid-template-columns: 110px 1fr auto auto; gap: 10px; align-items: center; padding: 6px 0; }
 .binding-label { font-weight: 600; }
 .help { width: 34px; height: 30px; min-width: 0; padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.set-sec { border-top: 1px solid var(--line); margin-top: 14px; }
+.set-sec > summary { cursor: pointer; padding: 10px 0 6px; font-size: 16px; font-weight: 600; list-style-position: inside; }
+.set-sec[open] > summary { padding-bottom: 0; }
+.speeds[hidden] { display: none; }
+.speeds > summary { cursor: pointer; padding: 6px 0; font-size: 14px; font-weight: 600; }
+.slider-row { display: grid; grid-template-columns: 7.5em 34px minmax(0, 1fr) 4.5em; gap: 8px; align-items: center; padding: 4px 0; }
+.slider-row input[type=range] { width: 100%; }
+.slider-row .help { font-weight: 700; }
+.slider-val { text-align: right; font-variant-numeric: tabular-nums; }
 .binding-hint { margin: -2px 0 6px 0; font-size: 13px; }
 .binding-hint[hidden] { display: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }

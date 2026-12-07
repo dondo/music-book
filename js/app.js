@@ -78,7 +78,8 @@ const viewer = new Viewer($('#viewer'), {
   onClose: () => { clearSession(); refreshLibrary(); },
   onOpen: saveSession,
   onAnnotate: saveSession,
-  getOptions: () => ({ autoAdvance: !!settings.autoAdvance, hideExtras: !!settings.hideExtras, closePaletteOnOpen: settings.closePaletteOnOpen !== false, resumePosition: !!settings.resumePosition }),
+  getOptions: () => ({ autoAdvance: !!settings.autoAdvance, hideExtras: !!settings.hideExtras, closePaletteOnOpen: !!settings.closePaletteOnOpen, resumePosition: !!settings.resumePosition,
+    pageTurnOverlap: settings.pageTurn !== 'all', smoothScroll: settings.smoothScroll !== false, staffScrollMs: Number(settings.staffScrollMs) || 400, pageScrollMs: Number(settings.pageScrollMs) || 250 }),
   onOptionChange: o => { Object.assign(settings, o); saveSettings(settings); },
 });
 
@@ -118,9 +119,11 @@ window.addEventListener('keydown', e => {
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;                          // leave browser shortcuts (⌘0, ⌘-, ⌘+...) alone
   switch (e.key) {
-    case 'ArrowRight': case 'ArrowDown': case 'PageDown': viewer.next(); break;
+    case 'ArrowRight': case 'PageDown': viewer.next(); break;
+    case 'ArrowDown': viewer.layout ? viewer.scrollStaff(1) : viewer.next(); break;
     case ' ': e.shiftKey ? viewer.prev() : viewer.next(); break;
-    case 'ArrowLeft': case 'ArrowUp': case 'PageUp': viewer.prev(); break;
+    case 'ArrowLeft': case 'PageUp': viewer.prev(); break;
+    case 'ArrowUp': viewer.layout ? viewer.scrollStaff(-1) : viewer.prev(); break;
     case ']': viewer.nextPiece(); break;
     case '[': viewer.prevPiece(); break;
     case '+': case '=': viewer.zoomBy(1 / 1.15); break;                    // + = one more line of music on screen

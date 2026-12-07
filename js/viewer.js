@@ -8,6 +8,9 @@ const { readerById, getFile, getLayout, putLayout, analyzeDocument, packScreens,
 
 const PAD = 12;               // breathing room around the music, in CSS px
 const MIN_ZOOM = 0.3;
+const SLIDE_MS = 400;         // how long each staff takes to slide in (a plain linear slide; a page turn of n staves takes n times this); local.js can set MUSIC_BOOK_SLIDE_MS to slow it down for debugging
+const MAX_QUEUE = 12;         // most one-staff scrolls waiting their turn (a held key repeats faster than the slides can play)
+const GUTTER = 64;            // height of the margin bands at the top and bottom of the screen that scroll by one staff, in CSS px
 const ARM_WINDOW = 20000;                  // a second turn past the end of a piece counts if it comes within this long
 
 class Viewer {
@@ -30,6 +33,7 @@ class Viewer {
     this.zoom = 1;               // relative to fit-width; 1 = widest possible
     this.maxZoom = 1;
     this.token = 0;
+    this._q = []; this._pre = null; this._qRun = false;     // one-staff scrolls waiting their turn
     this.cache = new Map();
     this.cacheKey = '';
     this.siblings = [];
@@ -52,7 +56,7 @@ class Viewer {
     this.nextBtn.addEventListener('click', e => { e.stopPropagation(); this.nextPiece(); });
     root.querySelector('.zoom-in').addEventListener('click', e => { e.stopPropagation(); this.zoomBy(1 / 1.15); });   // + = one more line of music (smaller)
     root.querySelector('.zoom-out').addEventListener('click', e => { e.stopPropagation(); this.zoomBy(1.15); });       // − = one line fewer (bigger)
-    this.zoomLabel.addEventListener('click', e => { e.stopPropagation(); this.toggleFit(); });
+    this.zoomLabel.addEventListener('click', e => { e.stopPropagation(); this.showOne(); });
     this.extrasBtn.addEventListener('click', e => { e.stopPropagation(); this.toggleExtras(); });
 
     // tap zones: left third = previous, the rest = next. A horizontal swipe (finger or mouse drag) changes piece:
@@ -71,6 +75,10 @@ class Viewer {
       }
       if (Math.abs(dx) > 12 || Math.abs(dy) > 12) return;     // a drag that isn't a clear sideways swipe is not a tap either
       const rect = this.stage.getBoundingClientRect();
+      if (this.layout) {                                      // margin bands: the top one brings the next staff in, the bottom one the one before
+        if (e.clientY - rect.top < GUTTER) { this.scrollStaff(1); return; }
+        if (rect.bottom - e.clientY < GUTTER) { this.scrollStaff(-1); return; }
+      }
       (e.clientX - rect.left) < rect.width / 3 ? this.prev() : this.next();
     });
 
@@ -150,7 +158,10 @@ class Viewer {
     this.zoomBox.hidden = !layout;
     this.hasExtras = !!layout && layout.blocks.some(b => b.kind === 'header' || b.kind === 'footer');
     this.zoom = Number(piece.zoom) > 0 ? piece.zoom : 1;
-    this.zoomBack = null;
+    this.n = Number(piece.zoomN) >= 1 ? Math.floor(piece.zoomN) : null;      // staves per screen (null: work it out from the saved size)
+    this.beforeOne = null;
+    this.pendingAnchor = null;
+    this._q = [];
     this._repack();
     if (start === 'last') this.screen = this.screens.length - 1;
     else if (start === 'resume') this.screen = this._screenOfPosition(piece);
@@ -195,7 +206,22 @@ class Viewer {
     return { w: Math.max(50, Math.floor(vw - padX) - PAD), h: Math.max(50, Math.floor(rect.height - padY) - PAD) };
   }
 
-  // Recompute zoom limits and which blocks go on which screen. Keeps the first block on screen in view.
+  // The systems of music, each with the headers that wait for it and the footers that follow it: [{ ks: [positions in `shown`] }]
+  _groups(shown) {
+    const groups = [];
+    let pend = [];                                      // headers wait for the next system, footers join the previous one
+    shown.forEach((b, k) => {
+      if (b.kind === 'music') { groups.push({ ks: [...pend, k], h: 0 }); pend = []; }
+      else if (b.kind === 'header' || !groups.length) pend.push(k);
+      else groups[groups.length - 1].ks.push(k);
+    });
+    if (groups.length) groups[groups.length - 1].ks.push(...pend);
+    return groups;
+  }
+
+  // Recompute the zoom levels and which blocks go on which screen. The unit of everything here is the "group": one system of music with
+  // the header that waits above it and the footer that follows it (so the cut lines between systems are the cut lines between groups).
+  // A screen is a window of exactly `this.n` consecutive groups; a zoom step changes `n` by one, nothing else (see zoomBy).
   _repack() {
     if (!this.doc) return;
     if (!this.layout) {
@@ -204,7 +230,8 @@ class Viewer {
       this.updateZoomLabel();
       return;
     }
-    const anchor = this.screens[this.screen]?.[0] ?? 0;
+    const anchor = this.pendingAnchor ?? this.screens[this.screen]?.[0] ?? 0;
+    this.pendingAnchor = null;
     const { w, h } = this._geometry();
     const L = this.layout;
     const hide = this.hideExtras;
@@ -214,112 +241,146 @@ class Viewer {
     const fitW = w / cw;
     const tallest = Math.max(...shown.map(b => b.y1 - b.y0));
     this.maxZoom = Math.min(1, h / (tallest * fitW));    // never wider than the page, never taller than the screen
-    this.levels = this._zoomLevels(shown, fitW, h);
-    this.zoom = this._nearestLevel(Math.min(Math.max(this.zoom, MIN_ZOOM), this.maxZoom));   // zoom only takes the values in `levels`
-    this.scale = fitW * this.zoom;
-    this.screens = packScreens(shown, this.scale, h).map(s => s.map(k => this.vis[k]));
-    // A header or footer must never sit alone on a screen: if showing them left one stranded (the first system no longer fits
-    // under the title at this size), step down to the next size, where it does.
-    const alone = () => this.screens.some(s => s.every(i => L.blocks[i].kind === 'header' || L.blocks[i].kind === 'footer'));
-    for (let g = 0; g < 30 && !hide && alone(); g++) {
-      const lower = this.levels.find(z => z < this.zoom - 1e-6);
-      if (lower == null) break;
-      this.zoom = lower; this.scale = fitW * lower;
-      this.screens = packScreens(shown, this.scale, h).map(s => s.map(k => this.vis[k]));
+    const groups = this._groups(shown);
+    groups.forEach(g => { g.h = g.ks.reduce((t, k) => t + shown[k].y1 - shown[k].y0, 0); });
+    this.groups = groups;
+    if (!groups.length) {                                // nothing but headers/footers: one plain screen
+      this.levels = [this.maxZoom]; this.n = 1; this.zoom = this.maxZoom; this.scale = fitW * this.zoom;
+      this.screens = [this.vis.slice()]; this.screen = 0; this.winStarts = [0];
+      this.updateZoomLabel();
+      return;
     }
-    let at = this.screens.findIndex(s => s.includes(anchor));
-    if (at < 0) at = this.screens.findIndex(s => s[0] > anchor);   // anchor was hidden: next shown block
-    this.screen = at < 0 ? this.screens.length - 1 : at;
-    const key = `${this.scale.toFixed(4)}|${h}|${hide ? 1 : 0}|${window.devicePixelRatio || 1}`;
+    this.levels = this._zoomLevels(groups, fitW, h);     // levels[n - 1] = the size at which n staves fit
+    const maxN = this.levels.length;
+    if (this.n == null) {                                // first time for this piece: the saved size decides
+      const z = Math.min(Math.max(this.zoom, MIN_ZOOM), this.maxZoom);
+      this.n = Math.max(1, this.levels.filter(q => q >= z * 0.995).length);     // as many staves as fit at that size
+    }
+    this.n = Math.min(Math.max(this.n, 1), maxN);
+    this.zoom = this.levels[this.n - 1];
+    this.scale = fitW * this.zoom;
+    // the group the anchor block belongs to (a hidden header: the next one that is shown)
+    let pos = this.vis.findIndex(i => i >= anchor);
+    if (pos < 0) pos = shown.length - 1;
+    let t = groups.findIndex(g => g.ks.includes(pos));
+    if (t < 0) t = groups.length - 1;
+    const G = groups.length, n = this.n;
+    t = Math.min(t, G - n);                              // a window never runs past the end
+    // windows of n groups, laid out from the current one: forward, and backward to the start (the first and last ones may overlap their neighbour)
+    const st = this._stride(n);                          // (a page turn moves by n staves, or by n - 1 when the last one is to stay as the first)
+    const starts = [];
+    for (let s0 = t - st; s0 > -st; s0 -= st) starts.unshift(Math.max(0, s0));
+    for (let s0 = t; s0 < G; s0 += st) starts.push(Math.min(s0, G - n));
+    this.winStarts = starts.filter((v, i) => i === 0 || v !== starts[i - 1]);
+    this.screens = this.winStarts.map(g0 => groups.slice(g0, g0 + n).flatMap(g => g.ks).map(k => this.vis[k]));
+    this.screen = Math.max(0, this.winStarts.indexOf(t));
+    const key = this._ck(h, t);
     if (key !== this.cacheKey) { this.cache.clear(); this.cacheKey = key; }
     this.updateZoomLabel();
   }
 
-  // Zoom steps: one level per number of systems. Level N is the largest zoom at which any N consecutive systems (with the
-  // headers/footers between them) still fit the screen, so each step in or out adds or removes a whole system and the
-  // music is never shrunk without room for another line. Returns zooms in descending order, the first being maxZoom.
-  _zoomLevels(shown, fitW, h) {
-    const music = shown.map((b, i) => (b.kind === 'music' ? i : -1)).filter(i => i >= 0);
-    // most systems on any one screen when packed at zoom z (a header above the first system counts against its screen)
-    const most = z => Math.max(...packScreens(shown, fitW * z, h).map(s => s.filter(k => shown[k].kind === 'music').length));
-    const levels = [this.maxZoom];
-    let have = most(this.maxZoom);
-    for (let n = 2; n <= music.length; n++) {
-      if (packScreens(shown, fitW * levels[levels.length - 1], h).length <= 1) break;   // everything already fits: nothing more to add
+  // What a drawn screen depends on (size, headers shown, staves per screen, where the window starts, pixel ratio).
+  _ck(h, t) { return `${this.scale.toFixed(4)}|${h}|${this.hideExtras ? 1 : 0}|${this.n}|${t}|${window.devicePixelRatio || 1}`; }
+
+  // How many staves a page turn moves: all of them, or (setting "Turn leaves one staff") one fewer, so the staff at the edge you turn away from
+  // stays on the page, at the opposite edge.
+  _stride(n = this.n) { return this.getOptions?.().pageTurnOverlap && n > 1 ? n - 1 : n; }
+
+  // While a slide plays, draw the screen the next scroll will need, so it is ready the moment this slide ends.
+  _preBuild(dirHint) {
+    if (!this.layout || !this.groups?.length) return;
+    const G = this.groups.length, k = this.n, t = this.winStarts[this.screen] ?? 0;
+    const t2 = Math.max(0, Math.min(G - k, t + (this._q.length ? this._q[0] : dirHint)));
+    if (t2 === t) return;
+    const key = this._ck(this._geometry().h, t2);
+    if (this._pre?.key === key) return;
+    const ids = this.groups.slice(t2, t2 + k).flatMap(g => g.ks).map(j => this.vis[j]);
+    const p = this._buildScreen(this.screen, ids).catch(() => null);
+    this._pre = { key, p };
+  }
+
+  // Zoom steps: level n is the largest size at which ANY n consecutive systems (with the headers and footers that go with them) still
+  // fit the screen height, wherever on the piece they are, so every screen can hold exactly n and the page is flush top and bottom on the
+  // tightest one (or flush left and right when the page is narrower than that allows). Returns the zooms for n = 1, 2, ... (descending).
+  _zoomLevels(groups, fitW, h) {
+    const levels = [];
+    for (let n = 1; n <= groups.length; n++) {
       let worst = 0;
-      for (let a = 0; a + n <= music.length; a++) worst = Math.max(worst, shown[music[a + n - 1]].y1 - shown[music[a]].y0);
+      for (let s = 0; s + n <= groups.length; s++) {
+        let sum = 0;
+        for (let k = s; k < s + n; k++) sum += groups[k].h;
+        worst = Math.max(worst, sum);
+      }
       const z = Math.min(this.maxZoom, h / (worst * fitW));
       if (z < MIN_ZOOM) break;
-      // a smaller size is only a step if it really puts another system on a screen; otherwise + would just shrink the page
-      if (z < levels[levels.length - 1] * 0.995 && most(z) > have) { levels.push(z); have = most(z); }
+      levels.push(z);
     }
+    if (!levels.length) levels.push(this.maxZoom);
     return levels;
-  }
-  _nearestLevel(z) {
-    const L = this.levels || [z];
-    return L.reduce((m, q) => Math.abs(Math.log(q / z)) < Math.abs(Math.log(m / z)) ? q : m, L[0]);
   }
 
   updateZoomLabel() {
     this.extrasBtn.setAttribute('aria-pressed', this.hideExtras ? 'true' : 'false');
     this.extrasBtn.title = this.hideExtras ? 'Show headers and footers' : 'Hide headers and footers';
     this.extrasBtn.setAttribute('aria-label', this.extrasBtn.title);
-    // The icon shows how much is on screen: a single line of text in the page when several lines of music are showing,
-    // three lines of text when the music is as big as it goes (as few lines of music as possible).
-    // A click goes to the largest size, or back to the size you had before that.
-    const pct = Math.round(this.zoom * 100), back = this.zoomBack != null;
-    const top = this.zoom >= (this.levels ? this.levels[0] : 1) - 1e-6;
-    const lines = top ? '<path d="M8.6 8.3h6.8M8.6 12h6.8M8.6 15.7h6.8"/>' : '<path d="M8.6 12h6.8"/>';
-    this.zoomLabel.innerHTML = `<svg class="ic" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 2.5h9l4 4v15h-13z"/><path d="M14.5 2.5v4h4"/>${lines}</svg><span class="sr">${pct}%</span>`;
-    const tip = back ? 'Go back to the previous size' : 'Make the music as big as possible ( 0 )';
+    // The middle button shows how many staves (systems of music) are on screen; a click goes to exactly one, and another back again.
+    const n = this.layout ? (this.n || 1) : 1;
+    this.zoomLabel.innerHTML = `<span class="count">${n}</span><span class="sr">${Math.round(this.zoom * 100)}%</span>`;
+    const tip = this.beforeOne != null && n === 1 ? 'Go back to the previous size ( 0 )' : 'Show one staff, as big as possible ( 0 )';
     this.zoomLabel.title = tip;
     this.zoomLabel.setAttribute('aria-label', tip);
-    this.zoomLabel.disabled = !back && this.zoom >= (this.levels ? this.levels[0] : 1) - 1e-6;   // already as large as it gets
-    const lv = this.levels || [this.zoom];
-    this.zoomBox.hidden = !this.layout || (lv.length < 2 && this.zoomBack == null);        // nothing to zoom to (the page already fits): no buttons
-    // (the zoom buttons are also only shown while the annotation palette is open: see `.zoom` in the CSS)
-    this.root.querySelector('.zoom-in').disabled = this.zoom <= lv[lv.length - 1] + 1e-6;     // + : nothing more to add
-    this.root.querySelector('.zoom-out').disabled = this.zoom >= lv[0] - 1e-6;                // − : already as big as it goes
+    this.zoomBox.hidden = !this.layout;
+    this.root.querySelector('.zoom-in').disabled = !this.layout || n >= (this.levels?.length || 1);     // + : every staff is already on screen / too small
+    this.root.querySelector('.zoom-out').disabled = !this.layout || n <= 1;                              // − : already one staff
   }
 
   async toggleExtras() {
     if (!this.doc || !this.layout || !this.hasExtras || this.busy) return;
-    this.hideExtras = !this.hideExtras;
+    this.hideExtras = !this.hideExtras;                  // (the number of staves per screen stays as it is)
     this._repack();
     this.onOptionChange?.({ hideExtras: this.hideExtras });
     await this.render();
     this._remember();
   }
 
-  // One step = one more (or one fewer) system on the screen.
-  async zoomBy(factor) {
-    const lv = this.levels || [];
-    const i = lv.indexOf(this._nearestLevel(this.zoom));
-    const j = Math.min(Math.max(i + (factor > 1 ? -1 : 1), 0), lv.length - 1);
-    return this.setZoom(lv.length ? lv[j] : this.zoom);
-  }
-  async fitWidth() { return this.setZoom(1); }
-
-  // Clicking the zoom label fits to width; clicking it again (with no zoom change in between) goes back to the size it was.
-  async toggleFit() {
-    if (this.zoomBack != null) { const z = this.zoomBack; return this.setZoom(z, true); }
-    const was = this.zoom;
-    if (Math.abs(was - 1) < 1e-6) return this.setZoom(1);
-    await this.setZoom(1, true);
-    if (Math.abs(this.zoom - 1) < 1e-6) { this.zoomBack = was; this.updateZoomLabel(); }
-  }
-
-  async setZoom(z, keepBack = false) {
-    if (!this.doc || !this.layout || this.busy) return;
-    if (!keepBack || this.zoomBack === z) { this.zoomBack = null; this.updateZoomLabel(); }   // any other zoom change forgets the saved size
-    const before = this.zoom;
-    this.zoom = z;
+  // Put `n` staves on screen. The top staff stays where it is and the new ones come in at the bottom; if the bottom of the piece is already on
+  // screen they come in at the top instead (and going back removes them the same way: from the top if the bottom is showing, else from the bottom).
+  async setStaves(n) {
+    if (!this.doc || !this.layout || this.busy || !this.groups?.length) return false;
+    const G = this.groups.length, maxN = this.levels.length, old = this.n;
+    n = Math.min(Math.max(n, 1), maxN);
+    if (n === old) return false;
+    const t = this.winStarts[this.screen] ?? 0;
+    let t2 = t;
+    if (n > old) t2 = t + n > G ? G - n : t;             // grow downward unless that runs off the end
+    else if (t + old >= G && t > 0) t2 = Math.min(t + (old - n), G - n);   // bottom showing: shrink from the top
+    t2 = Math.max(0, Math.min(t2, G - n));
+    this.n = n;
+    this.pendingAnchor = this.vis[this.groups[t2].ks[0]];
     this._repack();
-    if (Math.abs(this.zoom - before) < 1e-6) { this.flashIndicator(); return; }
-    MB.setPieceLocal(this.piece.id, { zoom: this.zoom });
-    this.piece.zoom = this.zoom;
+    MB.setPieceLocal(this.piece.id, { zoom: this.zoom, zoomN: this.n });
+    this.piece.zoom = this.zoom; this.piece.zoomN = this.n;
     await this.render();
     this._remember();
+    return true;
+  }
+
+  // One step = exactly one more (or one fewer) staff on the screen.
+  async zoomBy(factor) {
+    if (!this.doc || !this.layout || this.busy) return;
+    this.beforeOne = null;                               // any step forgets the size the middle button would go back to
+    if (!(await this.setStaves(this.n + (factor > 1 ? -1 : 1)))) this.flashIndicator();
+    this.updateZoomLabel();
+  }
+  async fitWidth() { return this.showOne(); }
+
+  // The middle button: exactly one staff on screen, as big as it can be; pressed again it goes back to the size it was
+  async showOne() {
+    if (!this.doc || !this.layout || this.busy) return;
+    if (this.n === 1 && this.beforeOne != null) { const back = this.beforeOne; this.beforeOne = null; await this.setStaves(back); }
+    else if (this.n > 1) { this.beforeOne = this.n; await this.setStaves(1); }
+    else this.flashIndicator();
+    this.updateZoomLabel();
   }
 
   // Reopening a piece goes back to where it was left only if it was the last piece open here, it was closed a short while ago, and the app
@@ -368,7 +429,7 @@ class Viewer {
     this.layout = null;
     this.piece = null;
     this.siblings = [];
-    this.cache.clear();
+    this.cache.clear(); this._pre = null;
     this._setBusy(null);
     this.stage.replaceChildren();
     this.root.hidden = true;
@@ -376,10 +437,106 @@ class Viewer {
     this.onClose?.();
   }
 
+  // Scroll by exactly one staff (with its header/footer): dir > 0 brings one more staff in at the bottom, dir < 0 one more at the top.
+  // Presses are queued and played one after another, each a smooth slide, until the queue is empty. (A page turn or zoom drops the queue.)
+  async scrollStaff(dir) {
+    if (!this.doc || !this.layout || !this.groups?.length) return;
+    if (this._q.length < MAX_QUEUE) this._q.push(dir > 0 ? 1 : -1);
+    if (this._qRun) return;
+    this._qRun = true; this._chain = false;
+    try {
+      while (this._q.length && this.doc) {
+        if (this.busy) { await new Promise(r => setTimeout(r, 30)); continue; }
+        if (!await this._scrollOne(this._q.shift())) this._q.length = 0;     // at the end of the piece: the rest of the queue has nowhere to go
+      }
+    } finally { this._qRun = false; }
+  }
+
+  async _scrollOne(dir) {
+    if (!this.doc || !this.layout || !this.groups?.length) return false;
+    const G = this.groups.length, k = this.n, t = this.winStarts[this.screen] ?? 0;
+    const want = Math.max(0, Math.min(G - k, t + dir));
+    if (want === t) { this.flashIndicator(); return false; }
+    this._armed = null; this._ret = null;
+    const old = { view: this.view, geom: this.geom, t };
+    this.pendingAnchor = this.vis[this.groups[want].ks[0]];
+    this._repack();
+    const slide = this._slideFor(old, want);
+    await this.render(slide);
+    this._remember();
+    return true;
+  }
+
+  // What a slide needs to know about a move from the window that started at group `old.t` to the one starting at `t2`: the direction, and
+  // how many blocks of the strip the two pictures do NOT share (when they share none, the new one simply follows the old one).
+  _slideFor(old, t2, page) {
+    if (!old.view || !old.geom || t2 === old.t) return null;
+    const d = Math.abs(t2 - old.t), dir = t2 > old.t ? 1 : -1;
+    const from = dir > 0 ? old.t : t2;                      // the groups that are only in the picture that is going away / coming in
+    const m = this.groups.slice(from, from + Math.min(d, this.n)).reduce((a, g) => a + g.ks.length, 0);
+    return { dir, view: old.view, geom: old.geom, m, full: d >= this.n, page, d };
+  }
+
+  // Milliseconds per staff for this slide: the Scrolling settings (a debugging override in local.js wins over both).
+  _slideMs(sl) {
+    const o = this.getOptions?.() || {};
+    return window.MUSIC_BOOK_SLIDE_MS || (sl.page ? o.pageScrollMs : o.staffScrollMs) || SLIDE_MS;
+  }
+
+  // Finish (instantly) a slide that is still running and take the old picture off the screen.
+  _finishSlide() {
+    const a = this._slide;
+    if (!a) return;
+    this._slide = null;
+    a.anims.forEach(x => { try { x.cancel(); } catch (e) { /* already gone */ } });
+    a.old.remove();
+    this.stage.style.clipPath = '';
+    a.view.style.gridArea = '';
+    if (this.ann?.layer) this.ann.layer.style.clipPath = '';
+    a.resolve();
+  }
+
+  // Slide from the old picture to the new one: both are the same music, the new one shifted by one staff (and its header/footer), so
+  // moving the two together by that height shows one continuous strip scrolling past a fixed window.
+  _slideIn(view, sl) {
+    const dpr = window.devicePixelRatio || 1;
+    const old = sl.view;
+    const h = c => c.height / dpr;
+    const shift = sl.dir > 0 ? (sl.full ? h(old) : sl.geom.blocks[sl.m]?.top / dpr) : (sl.full ? h(view) : this.geom.blocks[sl.m]?.top / dpr);
+    if (!(shift > 0)) return null;
+    old.style.gridArea = view.style.gridArea = '1 / 1';
+    this.stage.insertBefore(old, view);
+    const ro = old.getBoundingClientRect(), rn = view.getBoundingClientRect(), rs = this.stage.getBoundingClientRect();
+    const clip = `inset(${Math.max(0, Math.min(rn.top, ro.top) - rs.top)}px 0 ${Math.max(0, rs.bottom - Math.max(rn.bottom, ro.bottom))}px 0)`;
+    this.stage.style.clipPath = clip;                                       // the window the music slides past
+    const end = (rn.top - ro.top) - sl.dir * shift;                         // the whole strip moves this far (the two pictures are centred differently)
+    // Start slowly, speed up, slow to a stop. In a run of queued scrolls only the run's first slide eases in and its last eases out (the
+    // curves meet the straight middle at the same speed), so the music doesn't stop and start between staves.
+    const more = this._q.length > 0, chained = this._chain;
+    this._chain = more;
+    const easing = chained ? (more ? 'linear' : 'cubic-bezier(.25, .25, .5, 1)') : (more ? 'cubic-bezier(.5, 0, .75, .75)' : 'cubic-bezier(.45, 0, .55, 1)');
+    const opt = { duration: this._slideMs(sl) * (sl.d || 1), easing, fill: 'both' };
+    const fromTo = (a0, a1) => [{ transform: `translateY(${a0}px)` }, { transform: `translateY(${a1}px)` }];
+    const anims = [old.animate(fromTo(0, end), opt), view.animate(fromTo(-end, 0), opt)];
+    // the annotation overlay (selection frames, handles, nudge arrows) was drawn for the new picture's final place: it travels with it
+    const ann = this.ann;
+    if (ann?.hint && ann.layer && !ann.layer.hidden) {
+      anims.push(ann.hint.animate(fromTo(-end, 0), opt));
+      ann.layer.style.clipPath = clip;
+      if (ann.nudgers && !ann.nudgers.hidden) anims.push(ann.nudgers.animate(fromTo(-end, 0), opt));
+    }
+    return new Promise(resolve => {
+      this._slide = { anims, old, view, resolve };
+      anims[1].onfinish = () => { if (this._slide?.anims === anims) this._finishSlide(); };
+    });
+  }
+
   next() { return this.goTo(this.screen + 1); }
   prev() { return this.goTo(this.screen - 1); }
 
   async goTo(n) {
+    this._finishSlide();
+    this._q.length = 0; this._chain = false;                 // a page turn drops the one-staff scrolls still waiting
     if (!this.doc || this.busy) return;
     const autoAdvance = !!this.getOptions?.().autoAdvance;
     if (n >= this.screens.length || n < 0) {
@@ -401,8 +558,23 @@ class Viewer {
     }
     this._armed = null; this._ret = null;
     if (n === this.screen) { this.flashIndicator(); return; }
+    // A window that was pulled back to the end (or forward to the start) overlaps its neighbour; turning away from it should still be a
+    // whole page, so re-anchor the windows on the step actually taken instead of using the neighbour.
+    if (this.layout && this.groups?.length && Math.abs(n - this.screen) === 1) {
+      const G = this.groups.length, k = this.n, st = this._stride(), t = this.winStarts[this.screen];
+      const want = n < this.screen ? Math.max(0, t - st) : Math.min(G - k, t + st);
+      if (this.winStarts[n] !== want) {
+        const old = { view: this.view, geom: this.geom, t };
+        this.pendingAnchor = this.vis[this.groups[want].ks[0]];
+        this._repack();
+        await this.render(this._slideFor(old, want, true));
+        this._remember();
+        return;
+      }
+    }
+    const old = this.layout && this.groups?.length ? { view: this.view, geom: this.geom, t: this.winStarts[this.screen] } : null;
     this.screen = n;
-    await this.render();
+    await this.render(old ? this._slideFor(old, this.winStarts[n], true) : undefined);
     this._remember();
   }
 
@@ -419,7 +591,7 @@ class Viewer {
   }
 
   // Draw one screen: its blocks stacked on a single canvas.
-  async _buildScreen(idx) {
+  async _buildScreen(idx, ids = this.screens[idx]) {
     const { w, h } = this._geometry();
     const canvas = document.createElement('canvas');
     canvas.className = 'page';
@@ -428,7 +600,7 @@ class Viewer {
       return ok ? canvas : null;
     }
     const L = this.layout, dpr = window.devicePixelRatio || 1, scale = this.scale;
-    const blocks = this.screens[idx].map(i => L.blocks[i]);
+    const blocks = ids.map(i => L.blocks[i]);
     const cw = L.x1 - L.x0;
     const wPx = Math.max(1, Math.round(cw * scale * dpr));
     const ys = [0];
@@ -456,6 +628,7 @@ class Viewer {
   _screenCanvas(idx) {
     if (idx < 0 || idx >= this.screens.length) return null;
     let p = this.cache.get(idx);
+    if (!p && this._pre && this._pre.key === this._ck(this._geometry().h, this.winStarts[idx])) { p = this._pre.p; this._pre = null; this.cache.set(idx, p); }
     if (!p) {
       p = this._buildScreen(idx).catch(e => { console.error(e); return null; });
       this.cache.set(idx, p);
@@ -464,10 +637,13 @@ class Viewer {
     return p;
   }
 
-  async render() {
+  async render(slide) {
     if (!this.doc) return;
+    this._finishSlide();
+    if (!slide) { this._q.length = 0; this._chain = false; }                          // anything else that redraws (zoom, ...) cancels the scrolls still waiting
     const my = ++this.token;
     this.updateIndicator();
+    this.updateZoomLabel();
     const idx = this.screen;
     const canvas = await this._screenCanvas(idx);
     if (!canvas || my !== this.token) return;              // superseded by a newer render
@@ -479,6 +655,14 @@ class Viewer {
       this.base = canvas; this.view = view; this.geom = canvas._geom;
       this.stage.replaceChildren(view);                    // swap in only when ready: no blank flash
       this.paint();                                        // after attaching: the annotation overlay measures the canvas on screen
+      if (slide?.view && slide.view.isConnected === false && this.getOptions?.().smoothScroll !== false && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const done = this._slideIn(view, slide);
+        if (done) {
+          if (slide.page) { this._screenCanvas(idx + 1); this._screenCanvas(idx - 1); }     // (a page turn: have the neighbouring screens ready)
+          else this._preBuild(slide.dir);
+          await done;
+        }
+      }
     } else {
       this.base = this.view = this.geom = null;
       this.stage.replaceChildren(canvas);

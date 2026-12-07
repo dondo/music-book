@@ -15,7 +15,7 @@
 //   blocks are in reading order; block i covers page p from y0 to y1 and holds `st` staves.
 //   x0..x1 is the widest horizontal extent of any ink on any page.
 
-const LAYOUT_VERSION = 12;
+const LAYOUT_VERSION = 14;
 const MAX_SIDE = 2400;       // analysis picture: longest side in pixels
 const INK = 200;             // luminance below this counts as ink
 
@@ -315,15 +315,73 @@ function pageCuts(p, thr) {
     }
     return pick;
   };
+
+  // Header/footer material is told apart by how a text line is laid out, not by the blank space around it: titles and subtitles are
+  // centred, credits ("Words by ...", "Music by ...") start left of the staff or end flush with its right edge. Tempo marks and
+  // chord names (which belong to the first system) sit inside the staff's width, so they never qualify.
+  const sysStaves = sy => staves.filter(s => s.top >= sy.top - 1 && s.bottom <= sy.bottom + 1);
+  const textLines = (from, to) => {                         // runs of inked rows (a single blank row does not split a line)
+    const out = [];
+    let a = -1, last = -1;
+    for (let y = from; y <= to; y++) {
+      if (!rowCount[y]) continue;
+      if (a >= 0 && y - last > 2) { out.push({ a, b: last }); a = -1; }
+      if (a < 0) a = y;
+      last = y;
+    }
+    if (a >= 0) out.push({ a, b: last });
+    return out;
+  };
+  const isMargin = (line, sy, flushLeft) => {                          // every cluster of ink in the line is centred, outdented or right-flush
+    const ss = sysStaves(sy);
+    if (!ss.length) return false;
+    const left = Math.min(...ss.map(t => t.left)), right = Math.max(...ss.map(t => t.right)), cx = (left + right) / 2, bx = (box.x0 + box.x1) / 2;   // page centre (a staff with a name label to its left sits off-centre)
+    const cols = [];
+    for (let x = box.x0; x <= box.x1; x++) {
+      for (let y = line.a; y <= line.b; y++) if (ink[y * W + x]) { cols.push(x); break; }
+    }
+    if (!cols.length) return false;
+    const clusters = [];
+    for (const x of cols) {
+      const c = clusters[clusters.length - 1];
+      if (c && x - c.b <= 2.5 * d) c.b = x; else clusters.push({ a: x, b: x });
+    }
+    const w = right - left;
+    const centred = c => Math.abs((c.a + c.b) / 2 - cx) <= 0.03 * w || Math.abs((c.a + c.b) / 2 - bx) <= 0.03 * w;
+    const flushRight = c => c.b >= right - 2 * d && (c.a + c.b) / 2 > cx;
+    return clusters.every(c => centred(c) || c.a < left - 2 * d ||
+      (flushLeft && c.a <= left + 3 * d && c.b - c.a >= 5 * d) ||   // flush with the staff, wider than a clef poking above it (tempo marks and chords start ~6 staff spaces in)
+      flushRight(c) || (c.a > cx + 0.1 * w && c.b - c.a >= 8 * d));
+  };
+  // The cut after the run of margin lines that starts at the top of the page (null if the page starts with something else).
+  const headerCut = sy => {
+    const lines = textLines(box.y0, Math.floor(sy.top - 0.4 * d) - 1);        // (the top staff line itself is a few rows thick)
+    let n = 0;
+    while (n < lines.length && isMargin(lines[n], sy, true)) n++;
+    if (!n) return null;
+    const a = lines[n - 1].b + 1, b = (n < lines.length ? lines[n].a : Math.floor(sy.top - 0.4 * d)) - 1;
+    return b - a + 1 >= MIN_GAP ? { start: a, end: b } : null;
+  };
+  const footerCut = sy => {
+    // (lines are taken from just under the staff, so notes and beams hanging below it count as music and stay in the last system's block)
+    const lines = textLines(Math.ceil(sy.bottom) + 1, box.y1);
+    let n = lines.length;
+    while (n > 0 && lines[n - 1].a > sy.bottom + 4 * d && isMargin(lines[n - 1], sy)) n--;
+    if (n === lines.length) return null;
+    const a = (n ? lines[n - 1].b : Math.ceil(sy.bottom)) + 1, b = lines[n].a - 1;
+    return b - a + 1 >= MIN_GAP ? { start: a, end: b } : null;
+  };
   if (systems.length) {
     const first = systems[0], last = systems[systems.length - 1];
-    let g = bestRun(box.y0, Math.floor(first.top) - 1, 3 * d);            // far-away header
+    let g = ink ? headerCut(first) : null;
+    if (!g) g = bestRun(box.y0, Math.floor(first.top) - 1, 3 * d);       // far-away header
     if (g) gaps.push(g);
     for (let k = 0; k + 1 < systems.length; k++) {
       g = bestRun(Math.ceil(systems[k].bottom) + 1, Math.floor(systems[k + 1].top) - 1, MIN_GAP, true);
       if (g) gaps.push({ ...g, below: systems[k].bottom });   // none: keep the two systems together
     }
-    g = bestRun(Math.ceil(last.bottom) + 1, box.y1, 3 * d);               // far-away footer
+    g = ink ? footerCut(last) : null;
+    if (!g) g = bestRun(Math.ceil(last.bottom) + 1, box.y1, 3 * d);       // far-away footer
     if (g) gaps.push(g);
   } else {
     for (const r of cleanRuns(rowCount, box.y0, box.y1)) if (r.end - r.start + 1 >= MIN_GAP) gaps.push(r);

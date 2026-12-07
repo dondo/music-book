@@ -4,12 +4,15 @@ const { ACTIONS, describeSignature, saveSettings } = MB;
 // Settings dialog: choose MIDI input devices, bind pedals/keys to page turns.
 
 
+const DEFAULT_MS = { staffScrollMs: 400, pageScrollMs: 250 };       // slide time per staff when nothing has been chosen
+
 class SettingsUI {
   constructor(dialog, midi, bindings) {
     this.dialog = dialog;
     this.midi = midi;
     this.bindings = bindings;
     this.learningAction = null;
+    this._open = { music: false, midi: false, speed: false };
     this.lastMsg = null;
 
     dialog.querySelector('.settings-close').addEventListener('click', () => this.close());
@@ -21,7 +24,7 @@ class SettingsUI {
     });
   }
 
-  open() { this.render(); this.dialog.showModal(); }
+  open() { this._open = { music: false, midi: false, speed: false }; this.render(); this.dialog.showModal(); }
   close() { this.dialog.close(); }
 
   _stopLearning() {
@@ -43,61 +46,78 @@ class SettingsUI {
     ap.append(apLabel, apSel);
     body.append(ap);
 
-    // --- Opening music (these two are kept on this device only) ---
-    body.append(el('h3', {}, 'When opening music'));
+    // Two collapsible sections, closed when the dialog opens (and kept as you leave them while it redraws).
+    const section = (key, title) => {
+      const d = el('details', { class: 'set-sec' }), sm = el('summary', {}, title);
+      d.open = !!this._open[key];
+      d.addEventListener('toggle', () => { this._open[key] = d.open; });
+      d.append(sm);
+      body.append(d);
+      return d;
+    };
+    const music = section('music', 'Music'), mid = section('midi', 'MIDI');
+
+    // --- Music (collapsible; everything here is kept on this device only) ---
+    music.append(el('h3', {}, 'Opening'));
     const posRow = el('div', { class: 'appearance' }), posSel = el('select', { id: 'set-resume' });
     for (const [v, t] of [['first', 'On the first page'], ['remember', 'Where I left off']]) posSel.append(el('option', { value: v }, t));
     posSel.value = this.bindings.settings.resumePosition ? 'remember' : 'first';
     posSel.addEventListener('change', () => { this.bindings.settings.resumePosition = posSel.value === 'remember'; saveSettings(this.bindings.settings); });
     posRow.append(el('label', { for: 'set-resume' }, 'Start:'), posSel);
-    body.append(posRow);
+    music.append(posRow);
     const palRow = el('label', { class: 'row' }), palBox = el('input', { type: 'checkbox' });
-    palBox.checked = this.bindings.settings.closePaletteOnOpen ?? true;
+    palBox.checked = !!this.bindings.settings.closePaletteOnOpen;
     palBox.addEventListener('change', () => { this.bindings.settings.closePaletteOnOpen = palBox.checked; saveSettings(this.bindings.settings); });
     palRow.append(palBox, el('span', {}, 'Close the annotation palette'));
-    body.append(palRow);
-    body.append(el('p', { class: 'muted' }, 'These settings, along with each piece\'s current zoom and place, apply to this device only.'));
-
-    // --- MIDI devices ---
-    const h1 = el('h3', {}, 'MIDI input');
-    body.append(h1);
-
-    if (!this.midi.supported || this.midi.error) {
-      body.append(el('p', { class: 'warn' }, this.midi.error || 'Web MIDI is not available in this browser.'));
-    } else {
-      const devices = this.midi.deviceList();
-      if (!devices.length) {
-        body.append(el('p', { class: 'muted' }, 'No MIDI devices found. Connect your keyboard or pedal and it will appear here.'));
+    music.append(palRow);
+    // --- Scrolling ---
+    const S = this.bindings.settings;
+    music.append(el('h3', {}, 'Scrolling'));
+    const ptRow = el('div', { class: 'appearance' }), ptSel = el('select', { id: 'set-pageturn' });
+    for (const [v, t] of [['one', 'Leaves one staff'], ['all', 'Turns all staves']]) ptSel.append(el('option', { value: v }, t));
+    ptSel.value = S.pageTurn === 'all' ? 'all' : 'one';
+    ptSel.addEventListener('change', () => { S.pageTurn = ptSel.value; saveSettings(S); });
+    ptRow.append(el('label', { for: 'set-pageturn' }, 'Page turn:'), ptSel);
+    music.append(ptRow);
+    const smRow = el('label', { class: 'row' }), smBox = el('input', { type: 'checkbox' });
+    smBox.checked = S.smoothScroll !== false;
+    smRow.append(smBox, el('span', {}, 'Smooth scroll (slide instead of jump)'));
+    music.append(smRow);
+    const speeds = el('details', { class: 'speeds' });                           // a collapsible subsection, closed to start with
+    speeds.open = !!this._open.speed;
+    speeds.addEventListener('toggle', () => { this._open.speed = speeds.open; });
+    speeds.append(el('summary', {}, 'Scroll speed'));
+    speeds.hidden = !smBox.checked;
+    smBox.addEventListener('change', () => { S.smoothScroll = smBox.checked; saveSettings(S); speeds.hidden = !smBox.checked; });
+    const slider = (key, label, helpText) => {
+      const row = el('div', { class: 'slider-row' }), id = 'set-' + key;
+      const inp = el('input', { type: 'range', id, min: '100', max: '1500', step: '50' }), val = el('span', { class: 'slider-val muted' });
+      inp.value = String(S[key] || DEFAULT_MS[key]);
+      const show = () => { val.textContent = inp.value + ' ms'; };
+      show();
+      inp.addEventListener('input', show);
+      inp.addEventListener('change', () => { S[key] = Number(inp.value); saveSettings(S); });
+      row.append(el('label', { for: id }, label));
+      if (helpText) {
+        const help = el('button', { type: 'button', class: 'help', title: 'What is this?', 'aria-label': 'What is this?' }, '?');
+        const hint = el('div', { class: 'binding-hint muted', hidden: '' }, helpText);
+        help.addEventListener('click', () => { hint.hidden = !hint.hidden; });          // (tooltips don't show on touch screens)
+        row.append(help);
+        row.append(inp, val);
+        return [row, hint];
       }
-      const all = this.bindings.settings.midiInputs === null;
-      const allRow = el('label', { class: 'row' });
-      const allBox = el('input', { type: 'checkbox' });
-      allBox.checked = all;
-      allBox.addEventListener('change', () => {
-        this.bindings.setMidiInputs(allBox.checked ? null : devices.map(d => d.id));
-        this.render();
-      });
-      allRow.append(allBox, el('span', {}, 'Listen to all devices'));
-      body.append(allRow);
-
-      for (const d of devices) {
-        const row = el('label', { class: 'row indent' + (all ? ' disabled' : '') });
-        const box = el('input', { type: 'checkbox' });
-        box.checked = d.active;
-        box.disabled = all;
-        box.addEventListener('change', () => {
-          const cur = new Set((this.bindings.settings.midiInputs || []));
-          box.checked ? cur.add(d.id) : cur.delete(d.id);
-          this.bindings.setMidiInputs([...cur]);
-        });
-        row.append(box, el('span', {}, d.name + (d.connected ? '' : ' (disconnected)')));
-        body.append(row);
-      }
-    }
+      row.append(el('span'), inp, val);                                              // (an empty cell where the ? would be)
+      return [row];
+    };
+    speeds.append(el('p', { class: 'muted' }, 'How long each staff takes to slide in (lower is faster).'));
+    speeds.append(...slider('staffScrollMs', 'Single staff', ''));
+    speeds.append(...slider('pageScrollMs', 'Full page', 'A full-page scroll is timed per staff: the time shown is for each staff sliding in, so a page of 4 new staves takes 4 times as long as one staff.'));
+    music.append(speeds);
+    music.append(el('p', { class: 'muted' }, 'These settings, along with each piece\'s current zoom and place, apply to this device only.'));
 
     // --- Bindings ---
-    body.append(el('h3', {}, 'Page-turn controls'));
-    body.append(el('p', { class: 'muted' }, 'Press “Learn”, then press the pedal or key you want to use. A pedal counts as pressed when it goes past halfway down.'));
+    mid.append(el('h3', {}, 'Page-turn controls'));
+    mid.append(el('p', { class: 'muted' }, 'Press “Learn”, then press the pedal or key you want to use. A pedal counts as pressed when it goes past halfway down.'));
 
     for (const a of ACTIONS) {
       const row = el('div', { class: 'binding' });
@@ -130,7 +150,7 @@ class SettingsUI {
       const hint = el('div', { class: 'binding-hint muted', hidden: '' }, 'Keyboard: ' + a.hint);
       help.addEventListener('click', () => { hint.hidden = !hint.hidden; });                 // tooltips don't show on touch screens
       row.append(help);
-      body.append(row, hint);
+      mid.append(row, hint);
     }
 
     const adv = el('label', { class: 'row' });
@@ -141,11 +161,48 @@ class SettingsUI {
       saveSettings(this.bindings.settings);
     });
     adv.append(advBox, el('span', {}, 'Two page turns past end of a piece advances to next piece'));
-    body.append(adv);
+    mid.append(adv);
+
+    // --- MIDI devices ---
+    const h1 = el('h3', {}, 'MIDI input');
+    mid.append(h1);
+
+    if (!this.midi.supported || this.midi.error) {
+      mid.append(el('p', { class: 'warn' }, this.midi.error || 'Web MIDI is not available in this browser.'));
+    } else {
+      const devices = this.midi.deviceList();
+      if (!devices.length) {
+        mid.append(el('p', { class: 'muted' }, 'No MIDI devices found. Connect your keyboard or pedal and it will appear here.'));
+      }
+      const all = this.bindings.settings.midiInputs === null;
+      const allRow = el('label', { class: 'row' });
+      const allBox = el('input', { type: 'checkbox' });
+      allBox.checked = all;
+      allBox.addEventListener('change', () => {
+        this.bindings.setMidiInputs(allBox.checked ? null : devices.map(d => d.id));
+        this.render();
+      });
+      allRow.append(allBox, el('span', {}, 'Listen to all devices'));
+      mid.append(allRow);
+
+      for (const d of devices) {
+        const row = el('label', { class: 'row indent' + (all ? ' disabled' : '') });
+        const box = el('input', { type: 'checkbox' });
+        box.checked = d.active;
+        box.disabled = all;
+        box.addEventListener('change', () => {
+          const cur = new Set((this.bindings.settings.midiInputs || []));
+          box.checked ? cur.add(d.id) : cur.delete(d.id);
+          this.bindings.setMidiInputs([...cur]);
+        });
+        row.append(box, el('span', {}, d.name + (d.connected ? '' : ' (disconnected)')));
+        mid.append(row);
+      }
+    }
 
     // --- Live monitor ---
-    body.append(el('h3', {}, 'Last MIDI message'));
-    body.append(el('div', { class: 'monitor' }));
+    mid.append(el('h3', {}, 'Last MIDI message'));
+    mid.append(el('div', { class: 'monitor' }));
     this._renderMonitor();
   }
 
