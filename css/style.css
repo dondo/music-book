@@ -453,3 +453,8 @@ dialog#ask-dialog { width: min(420px, 92vw); }
 .ann-nomore { position: absolute; z-index: 6; transform: translate(-50%, -50%); pointer-events: none; padding: 3px 9px; border-radius: 9px; background: rgba(30, 30, 34, .62); color: #fff; font: 600 12px/1.15 system-ui, sans-serif; text-align: center; animation: ann-nomore 1s ease-out forwards; }
 .ann-nomore[hidden] { display: none; }
 @keyframes ann-nomore { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
+
+/* the library's keyboard selection (↑ ↓ to move, Return to open); the :focus-visible variants keep it from losing to the focus rules above */
+.kb-sel, .row-item.kb-sel, .card.kb-sel, .row-item.kb-sel:focus-visible, .card.kb-sel:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px; background: var(--panel-2); scroll-margin: 90px 0 24px;
+}

@@ -74,9 +74,18 @@ const saveSession = () => {
 };
 const clearSession = () => { try { localStorage.removeItem(SESSION_KEY); } catch {} try { window.name = ''; } catch {} deleteMeta('session').catch(() => {}); };
 
+let openedId = null;                                             // the piece most recently open in the viewer
 const viewer = new Viewer($('#viewer'), {
-  onClose: () => { clearSession(); refreshLibrary(); },
-  onOpen: saveSession,
+  onClose: () => {
+    clearSession();
+    if (openedId) {                                              // the piece just closed is the selected one, and the library shows where it is
+      const p = pieces.find(q => q.id === openedId);
+      if (p && !p.trashedAt) { inTrash = false; currentFolderId = p.folderId ?? null; }
+      selKey = 'p:' + openedId; revealSel = true;
+    }
+    refreshLibrary();
+  },
+  onOpen: () => { openedId = viewer.piece?.id || openedId; saveSession(); },
   onAnnotate: saveSession,
   getOptions: () => ({ autoAdvance: !!settings.autoAdvance, hideExtras: !!settings.hideExtras, closePaletteOnOpen: !!settings.closePaletteOnOpen, resumePosition: !!settings.resumePosition,
     pageTurnOverlap: settings.pageTurn !== 'all', smoothScroll: settings.smoothScroll !== false, staffScrollMs: Number(settings.staffScrollMs) || 400, pageScrollMs: Number(settings.pageScrollMs) || 250 }),
@@ -93,7 +102,7 @@ bindings.setHandler('prevPiece', () => { if (viewer.isOpen) viewer.prevPiece(); 
 function goUp() {
   if (viewer.isOpen) { viewer.handleEscape(); return; }
   if (inTrash) { inTrash = false; currentFolderId = null; render(); window.scrollTo(0, 0); return; }
-  if (currentFolderId !== null) { currentFolderId = currentFolder()?.parentId ?? null; render(); window.scrollTo(0, 0); }
+  if (currentFolderId !== null) { selKey = 'f:' + currentFolderId; revealSel = true; currentFolderId = currentFolder()?.parentId ?? null; render(); }
 }
 
 window.addEventListener('keydown', e => {
@@ -103,7 +112,17 @@ window.addEventListener('keydown', e => {
     goUp();
     return;
   }
-  if (!viewer.isOpen) return;
+  if (!viewer.isOpen) {                                         // the library: arrows move the highlight, Return opens it
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || inTrash) return;
+    const tag = e.target?.tagName || '';
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
+    if (e.key.startsWith('Arrow')) { e.preventDefault(); moveSelection(e.key); }
+    else if (e.key === 'Enter' && !/^(BUTTON|A)$/.test(tag) && !e.target.closest?.('li[data-key]')) {
+      const el = navItems().find(li => li.dataset.key === selKey);          // (a focused item opens itself)
+      if (el) { e.preventDefault(); el.click(); }
+    }
+    return;
+  }
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '')) return;          // typing a fingering etc.
   if (viewer.ann.handleKey(e)) { e.preventDefault(); return; }               // Move tool: arrows nudge, Delete deletes
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z' && viewer.ann.on) {
@@ -270,7 +289,54 @@ function render() {
     for (const f of subfolders(null)) grid.append(folderCard(f));
     for (const p of looseTop()) grid.append(card(p));
   }
+  applySelection(revealSel); revealSel = false;
 }
+
+// ----- keyboard selection in the library: ↑ ↓ (and ← →) move the highlight, Return opens it -----
+let selKey = null, revealSel = false;
+const navItems = () => inTrash ? [] : [...grid.children, ...list.children].filter(li => li.dataset.key && !li.parentElement.hidden);
+function markSelection(items, el) {
+  selKey = el ? el.dataset.key : null;
+  items.forEach(li => li.classList.toggle('kb-sel', li === el));
+}
+// Highlight the selected item (the first one if there is none yet, or it is not on this screen); `reveal` scrolls it into view.
+function applySelection(reveal) {
+  const items = navItems();
+  const el = items.find(li => li.dataset.key === selKey) || items[0] || null;
+  markSelection(items, el);
+  if (el && reveal) el.scrollIntoView({ block: 'nearest' });
+}
+function selectItem(el) {
+  markSelection(navItems(), el);
+  el.focus({ preventScroll: true });                          // (so Return acts on it, and Tab carries on from it)
+  el.scrollIntoView({ block: 'nearest' });
+}
+// Move by one: ←/→ to the previous/next item; ↑/↓ to the nearest item in the row above/below (cards sit in a grid, pieces in a list).
+function moveSelection(key) {
+  const items = navItems();
+  if (!items.length) return;
+  const cur = items.find(li => li.dataset.key === selKey) || items[0];
+  const i = items.indexOf(cur);
+  let next = null;
+  if (key === 'ArrowLeft') next = items[i - 1];
+  else if (key === 'ArrowRight') next = items[i + 1];
+  else {
+    const r = cur.getBoundingClientRect(), down = key === 'ArrowDown';
+    const cand = items.map(li => ({ li, r: li.getBoundingClientRect() })).filter(c => down ? c.r.top >= r.bottom - 1 : c.r.bottom <= r.top + 1);
+    if (cand.length) {
+      const edge = down ? Math.min(...cand.map(c => c.r.top)) : Math.max(...cand.map(c => c.r.bottom));
+      const rowMates = cand.filter(c => Math.abs((down ? c.r.top : c.r.bottom) - edge) < 6);
+      const cx = (r.left + r.right) / 2;
+      next = rowMates.reduce((a, b) => Math.abs((b.r.left + b.r.right) / 2 - cx) < Math.abs((a.r.left + a.r.right) / 2 - cx) ? b : a).li;
+    }
+  }
+  if (next) selectItem(next);
+}
+// Keyboard focus (Tab) or a click on an item makes it the selected one.
+document.addEventListener('focusin', e => {
+  const li = e.target.closest?.('li[data-key]');
+  if (li && li.dataset.key !== selKey && navItems().includes(li)) markSelection(navItems(), li);
+});
 
 function thumbURL(p) {
   if (!p.thumb) return null;
@@ -309,6 +375,7 @@ function folderCard(f) {
   const li = document.createElement('li');
   li.className = 'card folder';
   li.tabIndex = 0;
+  li.dataset.key = 'f:' + f.id;
 
   const thumb = document.createElement('div');
   thumb.className = 'thumb';
@@ -355,6 +422,7 @@ function card(p) {
   const li = document.createElement('li');
   li.className = 'card';
   li.tabIndex = 0;
+  li.dataset.key = 'p:' + p.id;
   li.draggable = true;
 
   const thumb = document.createElement('div');
@@ -391,6 +459,7 @@ function row(p, i, items) {
   const li = document.createElement('li');
   li.className = 'row-item';
   li.tabIndex = 0;
+  li.dataset.key = 'p:' + p.id;
   li.draggable = true;
 
   const grip = document.createElement('div');
