@@ -89,29 +89,20 @@ class SettingsUI {
     speeds.append(el('summary', {}, 'Scroll speed'));
     speeds.hidden = !smBox.checked;
     smBox.addEventListener('change', () => { S.smoothScroll = smBox.checked; saveSettings(S); speeds.hidden = !smBox.checked; });
-    const slider = (key, label, helpText) => {
+    const slider = (key, label, unit = '') => {
       const row = el('div', { class: 'slider-row' }), id = 'set-' + key;
       const inp = el('input', { type: 'range', id, min: '100', max: '1500', step: '50' }), val = el('span', { class: 'slider-val muted' });
       inp.value = String(S[key] || DEFAULT_MS[key]);
-      const show = () => { val.textContent = inp.value + ' ms'; };
+      const show = () => { val.textContent = inp.value + 'ms' + unit; };
       show();
       inp.addEventListener('input', show);
       inp.addEventListener('change', () => { S[key] = Number(inp.value); saveSettings(S); });
-      row.append(el('label', { for: id }, label));
-      if (helpText) {
-        const help = el('button', { type: 'button', class: 'help', title: 'What is this?', 'aria-label': 'What is this?' }, '?');
-        const hint = el('div', { class: 'binding-hint muted', hidden: '' }, helpText);
-        help.addEventListener('click', () => { hint.hidden = !hint.hidden; });          // (tooltips don't show on touch screens)
-        row.append(help);
-        row.append(inp, val);
-        return [row, hint];
-      }
-      row.append(el('span'), inp, val);                                              // (an empty cell where the ? would be)
+      row.append(el('label', { for: id }, label), inp, val);
       return [row];
     };
     speeds.append(el('p', { class: 'muted' }, 'How long each staff takes to slide in (lower is faster).'));
-    speeds.append(...slider('staffScrollMs', 'Single staff', ''));
-    speeds.append(...slider('pageScrollMs', 'Full page', 'A full-page scroll is timed per staff: the time shown is for each staff sliding in, so a page of 4 new staves takes 4 times as long as one staff.'));
+    speeds.append(...slider('staffScrollMs', 'Single staff'));
+    speeds.append(...slider('pageScrollMs', 'Full page', ' / staff'));
     music.append(speeds);
     music.append(el('p', { class: 'muted' }, 'These settings, along with each piece\'s current zoom and place, apply to this device only.'));
 

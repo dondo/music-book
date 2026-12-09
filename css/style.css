@@ -160,9 +160,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 .set-sec[open] > summary { padding-bottom: 0; }
 .speeds[hidden] { display: none; }
 .speeds > summary { cursor: pointer; padding: 6px 0; font-size: 14px; font-weight: 600; }
-.slider-row { display: grid; grid-template-columns: 7.5em 34px minmax(0, 1fr) 4.5em; gap: 8px; align-items: center; padding: 4px 0; }
+.slider-row { display: grid; grid-template-columns: 6.5em minmax(0, 1fr) 8.5em; gap: 8px; align-items: center; padding: 4px 0; }
 .slider-row input[type=range] { width: 100%; }
-.slider-row .help { font-weight: 700; }
 .slider-val { text-align: right; font-variant-numeric: tabular-nums; }
 .binding-hint { margin: -2px 0 6px 0; font-size: 13px; }
 .binding-hint[hidden] { display: none; }
@@ -281,6 +280,7 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
   background: var(--float-hi); border: 1px solid var(--float-line); box-shadow: var(--float-shadow); }
 .ann-pop input { width: 5.5em; height: 36px; font-size: 18px; text-align: center; border-radius: 10px; }
 .ann-pop button { min-width: 32px; padding: 0 8px; }
+.ann-cpop input { width: min(22em, calc(100vw - 190px)); text-align: left; padding: 0 10px; font-size: 16px; }   /* (16px keeps iOS from zooming in on the field) */
 .ann-pop .ok { background: #2e7d4f; border-color: #55b37d; color: #fff; }
 .ann-bar.top { bottom: auto; top: max(4px, env(safe-area-inset-top)); left: 8px; right: 112px; width: fit-content; max-width: none; margin-inline: auto; transform: none; }
 #viewer.ann-avail.ann-dock-bottom .page-indicator, #viewer.ann-avail.ann-dock-bottom-left .page-indicator { left: auto; right: 12px; transform: none; }
@@ -312,7 +312,8 @@ button.danger { color: var(--danger); border-color: rgba(255, 123, 114, .5); }
 .ann-layer.move { cursor: pointer; }            /* pointing hand: nothing selected yet */
 .ann-layer.move.selected { cursor: grab; }       /* open hand: an annotation is selected */
 .ann-layer.move.dragging { cursor: grabbing; }
-.ann-layer.fing.hint-on, .ann-layer.erasing.hint-on, .ann-layer.noting.hint-on { cursor: none; }   /* the box drawn on the hint canvas is the cursor (only where it is drawn) */
+.ann-layer.fing.hint-on, .ann-layer.erasing.hint-on, .ann-layer.noting.hint-on, .ann-layer.cmting.hint-on { cursor: none; }   /* the box drawn on the hint canvas is the cursor (only where it is drawn) */
+.ann-layer.cmting { cursor: text; }                /* the text cursor: a tap here starts a comment */
 .ann-layer.off.off:not(.dragging) { cursor: default; }   /* off the music: the standard arrow, whatever the tool */
 .ann-nudge .ann-del { background: #8a2b2b; border-color: #c25a5a; color: #fff; }
 
@@ -474,3 +475,7 @@ dialog#ask-dialog { width: min(420px, 92vw); }
 .top-tools button { background: var(--float); border-color: var(--float-line); }
 #settings-btn, .viewer-settings { font-size: 20px; }
 #folder-close, .close { font-size: 26px; padding: 0 0 3px; }
+
+/* where there is a keyboard, the first letter of a tool's name (its key) is underlined when the names show */
+.kbd .ann-bar.mode-words .lbl .key { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) { .ann-bar.mode-words .lbl .key { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; } }

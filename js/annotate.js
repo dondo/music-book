@@ -1,24 +1,26 @@
 (function () {
 'use strict';
-// Annotations: fingerings, highlights, added notes and an eraser, drawn over the music.
+// Annotations: fingerings, comments, highlights, added notes and an eraser, drawn over the music.
 //
 // Everything is stored in PAGE units (the same units as the layout), per stored file, so markings stay
 // put when you zoom, hide headers, or the screens are re-packed. The original file is never changed.
 //
 // Items (all have id and p = page number):
 //   { t:'fing',  x, y, s, d }              fingering text s, centred at x,y; d = staff spacing it was sized from
+//   { t:'cmt',   x, y, s, d }              comment: one line of free text s (up to 80 characters), centred at x,y; d = staff spacing it was sized from
 //   { t:'hl',    x0, y0, x1, y1, c, gid }  translucent highlight rectangle (one per page it crosses; gid ties them)
 //   { t:'note',  x, y, d, a?, n? }         notehead, centred at x,y; n = '2' | '1' (an open half / whole head; none = solid; no stems); a = 's' | 'f' | 'n' draws a sharp, flat or natural sign instead
 //   { t:'erase', pts:[[x,y]], r, rows, rh, ln, sm }   a notehead or accidental rubbed out: its exact pixels as row runs (page units, rh tall), plus the staff/ledger-line pieces and stem to put back (older files: strokes of stamps, or a hull)
 //
 // The Move tool can drag, nudge and delete every kind of item. Moving an erase stroke moves the patch (not the music under it); deleting it brings the erased music back.
 //
-// Layers are drawn in a fixed order (erase, highlights, notes, fingerings) whatever order they were made in,
+// Layers are drawn in a fixed order (erase, highlights, notes, fingerings and comments) whatever order they were made in,
 // so erasing a note under a highlight leaves the highlight intact.
 
 const COLORS = [['Yellow', '#ffe14d'], ['Green', '#7be08a'], ['Pink', '#ff8fc2'], ['Blue', '#7cc4ff'], ['Orange', '#ffb259']];
-const TOOL_KEYS = { f: 'fing', h: 'hl', n: 'note', e: 'erase', m: 'move' };
+const TOOL_KEYS = { f: 'fing', h: 'hl', n: 'note', e: 'erase', c: 'cmt', m: 'move' };
 const FING_COLOR = '#1d4ed8';
+const CMT_COLOR = '#9a3412', CMT_SIZE = 1.8, CMT_MAX = 80;   // comments: italic text, 1.8 staff spaces tall, at most 80 characters
 const FING_SIZE = 1.8;                      // font size, in staff spaces
 const NOTE = { rx: 0.65, ry: 0.53, grow: 0 };   // notehead half-axes in staff spaces, tilt in radians; grow = extra page units on each radius (2 more across)
 const ACC = { s: '\u266F', f: '\u266D', n: '\u266E' };    // accidental signs
@@ -165,6 +167,18 @@ function fingBox(it) {
   const w = Math.max(it.s.length * 0.62 * fs, fs * 0.8) + 0.3 * fs, h = fs * 1.1;
   return { x0: it.x - w / 2, x1: it.x + w / 2, y0: it.y - h / 2, y1: it.y + h / 2 };
 }
+// A comment's text is measured (the width depends on the letters), so its box is the real size of what is drawn.
+const cmtFont = fs => `italic 600 ${fs}px ui-sans-serif, system-ui, Arial, sans-serif`;
+let cmtCtx = null;
+function cmtBox(it) {
+  cmtCtx = cmtCtx || document.createElement('canvas').getContext('2d');
+  const fs = CMT_SIZE * it.d;
+  cmtCtx.font = cmtFont(100);
+  const w = cmtCtx.measureText(it.s || 'n').width * fs / 100 + 0.6 * fs, h = fs * 1.3;
+  return { x0: it.x - w / 2, x1: it.x + w / 2, y0: it.y - h / 2, y1: it.y + h / 2 };
+}
+const textBox = it => it.t === 'cmt' ? cmtBox(it) : fingBox(it);       // the box of a fingering or a comment
+const isText = it => it.t === 'fing' || it.t === 'cmt';
 const circleHitsBox = (px, py, r, b) => {
   const cx = Math.min(Math.max(px, b.x0), b.x1), cy = Math.min(Math.max(py, b.y0), b.y1);
   return (px - cx) ** 2 + (py - cy) ** 2 <= r * r;
@@ -335,7 +349,7 @@ function draw(ctx, geom, items, layout, base) {
     return best;
   };
   for (const b of geom.blocks) {
-    const mine = items.filter(i => (i.t === 'note' || i.t === 'fing') && i.p === b.p && ownBlock(i) === b);
+    const mine = items.filter(i => (i.t === 'note' || isText(i)) && i.p === b.p && ownBlock(i) === b);
     if (!mine.length) continue;
     const Y = y => b.top + (y - b.y0) * S;
     ctx.fillStyle = '#000';
@@ -352,6 +366,13 @@ function draw(ctx, geom, items, layout, base) {
       ctx.lineWidth = fs * 0.24; ctx.strokeStyle = '#fff';
       ctx.strokeText(it.s, X(it.x), Y(it.y));        // white halo keeps it legible over staff lines
       ctx.fillStyle = FING_COLOR; ctx.fillText(it.s, X(it.x), Y(it.y));
+    }
+    for (const it of mine) if (it.t === 'cmt') {
+      const fs = CMT_SIZE * it.d * S;
+      ctx.font = cmtFont(fs);
+      ctx.lineWidth = fs * 0.24; ctx.strokeStyle = '#fff';
+      ctx.strokeText(it.s, X(it.x), Y(it.y));
+      ctx.fillStyle = CMT_COLOR; ctx.fillText(it.s, X(it.x), Y(it.y));
     }
   }
   ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
@@ -409,6 +430,7 @@ class Annotations {
 const ICON = (body) => `<svg class="ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const ICONS = {
   fing: ICON('<path d="M9.5 3.5 7.5 20.5M16.5 3.5 14.5 20.5M4 9h16.5M3.5 15.5H20" stroke-width="2.1"/>'),
+  cmt: ICON('<path d="M4 4.5h16a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H11l-4.5 4v-4H4A1.5 1.5 0 0 1 2.5 15V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M7 9h10M7 12.5h6.5"/>'),
   hl: ICON('<rect x="3.5" y="3.5" width="17" height="17" rx="2.5" fill="currentColor" fill-opacity=".32"/>'),
   note: ICON('<path d="M1 4h22M1 8.5h22M1 13h22M1 17.5h22M1 22h22" stroke-width="1.1" opacity=".6"/><ellipse cx="12" cy="15.2" rx="6.6" ry="4.9" transform="rotate(-22 12 15.2)" fill="currentColor" stroke="none"/>'),
   erase: ICON('<path d="m9 20-5.2-5.2a1.6 1.6 0 0 1 0-2.3L13 3.3a1.6 1.6 0 0 1 2.3 0l5.4 5.4a1.6 1.6 0 0 1 0 2.3L12.5 19.2" /><path d="M7 11.5 13.5 18" /><path d="M9 20h11" />'),
@@ -443,6 +465,7 @@ const DOCK_NAMES = { bottom: 'Bottom edge', left: 'Left edge', top: 'Top edge', 
   'top-left-v': 'Top left corner, vertical', 'top-right-v': 'Top right corner, vertical', 'bottom-left-v': 'Bottom left corner, vertical', 'bottom-right-v': 'Bottom right corner, vertical' };
 const ROTATE_ICON = ICON('<path d="M20 11a8 8 0 0 0-14.5-3.5L4 9M4 4v5h5M4 13a8 8 0 0 0 14.5 3.5L20 15M20 20v-5h-5"/>');
 const LBL = t => `<span class="lbl">${t}</span>`;
+const LBLK = t => `<span class="lbl"><span class="key">${t[0]}</span>${t.slice(1)}</span>`;      // (the first letter is the tool's key; it is underlined where there is a keyboard)
 const dockIcon = (d) => ICON(`<rect x="3" y="3.5" width="18" height="17" rx="2.5"/><rect ${DOCK_BAR[d]} rx="1" fill="currentColor" stroke="none"/>`);
 
 class Annotator {
@@ -463,8 +486,15 @@ class Annotator {
       if (ACC_KINDS.includes(s.accKind)) this.accKind = s.accKind; else if (ACC_KINDS.includes(this.acc)) this.accKind = this.acc;
     } catch {}
     this.anns = null;
+    try { if (localStorage.getItem('mb-kbd') === '1') document.documentElement.classList.add('kbd'); } catch {}
+    window.addEventListener('keydown', e => {                // a key pressed anywhere but in a text field comes from a real keyboard (a touch keyboard only types into fields)
+      const k = document.documentElement;
+      if (k.classList.contains('kbd') || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '') || e.key.length > 1 && !e.key.startsWith('Arrow')) return;
+      k.classList.add('kbd'); try { localStorage.setItem('mb-kbd', '1'); } catch {}
+    }, true);
     this.st = null;                  // gesture in progress
     this.pending = null;             // fingering being typed
+    this.cpending = null;            // comment being typed
     this.sel = null;                 // Move tool: selected items (a highlight that spans pages = several)
     this.nudgeOp = null;             // undo entry that consecutive nudges of one selection share
     this.hold = null;                // auto-repeat timers for the nudge buttons
@@ -483,20 +513,20 @@ class Annotator {
         <button type="button" class="ann-close" title="Close the toolbar and stop annotating ( a / Esc )" aria-label="Close">${ICONS.close}${LBL('Close')}</button>
       </div>
       <div class="ann-group ann-tools">
-        <button type="button" data-tool="fing" title="(F) Fingering: tap, then type 1–5, / or -" aria-label="Fingering">${ICONS.fing}${LBL('Fingering')}</button>
-        <button type="button" data-tool="hl" title="(H) Highlight: drag a box (tap a highlight to remove it)" aria-label="Highlight">${ICONS.hl}${LBL('Highlight')}</button>
+        <button type="button" data-tool="fing" title="(F) Fingering: tap, then type 1–5, / or -" aria-label="Fingering">${ICONS.fing}${LBLK('Fingering')}</button>
+        <button type="button" data-tool="hl" title="(H) Highlight: drag a box (tap a highlight to remove it)" aria-label="Highlight">${ICONS.hl}${LBLK('Highlight')}</button>
         <div class="ann-sub ann-colors">${COLORS.map(([n, c]) => `<button type="button" class="sw" data-color="${c}" title="${n}" style="background:${c}"></button>`).join('')}</div>
-        <button type="button" data-tool="note" title="(N) Add a note: tap on the staff" aria-label="Note">${ICONS.note}${LBL('Note')}</button>
+        <button type="button" data-tool="note" title="(N) Add a note: tap on the staff" aria-label="Note">${ICONS.note}${LBLK('Note')}</button>
         <div class="ann-sub ann-notes" hidden>
           <button type="button" class="ann-durbtn" title="Note shape: tap to choose" aria-label="Note shape" aria-haspopup="menu"></button>
           <button type="button" class="ann-accbtn" title="Accidental: tap to choose, then tap on the staff" aria-label="Accidental" aria-haspopup="menu"></button>
         </div>
-        <button type="button" data-tool="erase" title="(E) Erase: drag over music (staff lines are kept)" aria-label="Erase">${ICONS.erase}${LBL('Erase')}</button>
-        
-        <button type="button" data-tool="move" title="(M) Move: drag an annotation, or tap to select it (then arrow keys or the arrows nudge it, Delete removes it; drag the handles of a selected highlight to resize it)" aria-label="Move">${ICONS.move}${LBL('Move')}</button>
+        <button type="button" data-tool="erase" title="(E) Erase: drag over music (staff lines are kept)" aria-label="Erase">${ICONS.erase}${LBLK('Erase')}</button>
+        <button type="button" data-tool="cmt" title="(C) Comment: tap, then type a note to yourself" aria-label="Comment">${ICONS.cmt}${LBLK('Comment')}</button>
+        <button type="button" data-tool="move" title="(M) Move: drag an annotation, or tap to select it (then arrow keys or the arrows nudge it, Delete removes it; drag the handles of a selected highlight to resize it)" aria-label="Move">${ICONS.move}${LBLK('Move')}</button>
       </div>
       <div class="ann-group ann-nudge" hidden>
-        <button type="button" class="ann-edit" title="Edit the fingering" aria-label="Edit" hidden>${ICONS.pencil}${LBL('Edit')}</button>
+        <button type="button" class="ann-edit" title="Edit" aria-label="Edit" hidden>${ICONS.pencil}${LBL('Edit')}</button>
         <button type="button" class="ann-del" title="Delete ( Delete )" aria-label="Delete">${ICONS.del}${LBL('Delete')}</button>
       </div>
       <div class="ann-group">
@@ -514,13 +544,20 @@ class Annotator {
       <button type="button" class="ok" title="Add (Enter)">✓</button>
       <button type="button" class="no" title="Cancel (Esc)">✕</button>
     </div>`);
+    this.cpop = el(`<div class="ann-pop ann-cpop" hidden>
+      <input type="text" maxlength="${CMT_MAX}" autocomplete="off" autocapitalize="sentences" spellcheck="true" enterkeyhint="done" placeholder="Comment" aria-label="Comment">
+      <button type="button" class="del" title="Delete this comment" aria-label="Delete this comment" hidden>${ICONS.del}</button>
+      <button type="button" class="ok" title="Add (Enter)">✓</button>
+      <button type="button" class="no" title="Cancel (Esc)">✕</button>
+    </div>`);
     this.menu = el('<div class="ann-dockmenu" role="menu" hidden></div>');
     this.nudgers = el(`<div class="ann-nudgers" hidden>${[['0,-1', 'up', 'Nudge up ( ↑ )'], ['0,1', 'down', 'Nudge down ( ↓ )'], ['-1,0', 'left', 'Nudge left ( ← )'], ['1,0', 'right', 'Nudge right ( → )']]
       .map(([d, k, t]) => `<button type="button" data-nudge="${d}" title="${t}" aria-label="${t}">${ICONS[k]}</button>`).join('')}</div>`);
     this.sub = el('<div class="ann-submenu" role="menu" hidden></div>');
     this.nomore = el('<div class="ann-nomore" hidden>no<br>more</div>');
-    root.append(this.layer, this.bar, this.pop, this.menu, this.sub, this.nudgers, this.nomore);
+    root.append(this.layer, this.bar, this.pop, this.cpop, this.menu, this.sub, this.nudgers, this.nomore);
     this.input = this.pop.querySelector('input');
+    this.cinput = this.cpop.querySelector('input');
 
     try { const d = localStorage.getItem('mb-ann-dock'); this.dock = DOCKS.includes(d) ? d : 'bottom'; } catch { this.dock = 'bottom'; }
     this._setDock(this.dock);
@@ -589,6 +626,22 @@ class Annotator {
       else if (e.key === 'Escape') { e.preventDefault(); this._closePop(); }
     });
 
+    this.cpop.addEventListener('mousedown', e => { if (e.target !== this.cinput) e.preventDefault(); });
+    this.cpop.addEventListener('click', e => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      e.stopPropagation();
+      if (b.classList.contains('del')) { this.cinput.value = ''; this._commitCmt(); }
+      else if (b.classList.contains('ok')) this._commitCmt();
+      else if (b.classList.contains('no')) this._closeCmt();
+    });
+    this.cinput.addEventListener('input', () => this._clearHint());               // (the preview on the music follows what is typed)
+    this.cinput.addEventListener('keydown', e => {
+      e.stopPropagation();                                                        // (letters are text here, not tool keys)
+      if (e.key === 'Enter') { e.preventDefault(); this._commitCmt(); }
+      else if (e.key === 'Escape') { e.preventDefault(); this._closeCmt(); }
+    });
+
     const L = this.layer;
     L.addEventListener('pointerdown', e => this._down(e));
     L.addEventListener('pointermove', e => this._move(e));
@@ -628,7 +681,7 @@ class Annotator {
 
   setOn(on, mode) {
     on = !!on && !!this.anns && !!this.v.geom;
-    if (!on) { this._closePop(); this._cancel(); if (this.on && this.tool === 'erase') this._mergeErases(); this.sel = null; this.nudgeOp = null; }
+    if (!on) { this._closePop(); this._closeCmt(); this._cancel(); if (this.on && this.tool === 'erase') this._mergeErases(); this.sel = null; this.nudgeOp = null; }
     this.on = on;
     this.layer.hidden = !on;
     if (!on) this.nudgers.hidden = true;
@@ -642,6 +695,7 @@ class Annotator {
   // Esc: close the fingering box, else leave annotating. Returns true if it did something.
   escape() {
     if (!this.pop.hidden) { this._closePop(); return true; }
+    if (!this.cpop.hidden) { this._closeCmt(); return true; }
     if (!this.sub.hidden) { this._closeSub(); return true; }
     if (!this.menu.hidden) { this._closeMenu(); return true; }
     if (this.sel) { this.sel = null; this._refresh(); this._clearHint(); return true; }
@@ -686,6 +740,7 @@ class Annotator {
   _selectTool(t) {
     this._commitPending();
     if (this.tool === 'erase' && t !== 'erase') this._mergeErases();
+    this._commitCmt();                                     // (a comment being typed is kept)
     this.tool = t; this.sel = null; this.nudgeOp = null;
     this._closeSub();
     this._clearHint();                                     // (wipes the selection outline Move drew)
@@ -824,13 +879,16 @@ class Annotator {
     this.bar.querySelector('.ann-undo').disabled = !this.anns?.undoStack.length;
     this.bar.querySelector('.ann-redo').disabled = !this.anns?.redoStack.length;         // Redo always keeps its place (dimmed) so Undo never moves; it enables after an Undo
     this.bar.querySelector('.ann-nudge').hidden = !(this.tool === 'move' && this.sel);
-    this.bar.querySelector('.ann-edit').hidden = !(this.sel && this.sel.length === 1 && this.sel[0].t === 'fing');      // Edit: only a selected fingering
+    const eb = this.bar.querySelector('.ann-edit'), one = this.sel && this.sel.length === 1 && isText(this.sel[0]) ? this.sel[0] : null;
+    eb.hidden = !one;                                       // Edit: only a selected fingering or comment
+    eb.title = one && one.t === 'cmt' ? 'Edit the comment' : 'Edit the fingering'; eb.setAttribute('aria-label', eb.title);
     this.layer.classList.toggle('move', this.tool === 'move');
     this.layer.classList.toggle('selected', !!this.sel);                    // Move cursor: pointing hand, then grab hand once something is selected
     this.layer.classList.toggle('dragging', !!(this.st && this.st.drag));
     this.layer.classList.toggle('fing', this.tool === 'fing');
     this.layer.classList.toggle('erasing', this.tool === 'erase');
     this.layer.classList.toggle('noting', this.tool === 'note');
+    this.layer.classList.toggle('cmting', this.tool === 'cmt');
     if (this.tool !== 'move' || !this.sel) this.nudgers.hidden = true;     // the arrows belong to Move with something selected
     if (this.on && this.hint.width) this._clearHint();                     // redraw the Move indicators right away
   }
@@ -884,7 +942,7 @@ class Annotator {
   _down(e) {
     if (e.button > 0) return;
     e.preventDefault();
-    this._commitPending();
+    this._commitPending(); this._commitCmt();
     const pt = this._point(e);
     try { this.layer.setPointerCapture(e.pointerId); } catch {}
     this.nudgeOp = null;
@@ -946,6 +1004,12 @@ class Annotator {
         if (hit) { this._selectTool('move'); this.sel = [hit]; this._refresh(); }      // tapping a fingering that is already there selects it, ready to move or delete
         else this._openPop(pt);
       }
+    } else if (tool === 'cmt') {
+      if (pt && !st.moved) {
+        const hit = this.anns.items.filter(i => i.t === 'cmt' && i.p === pt.p && circleHitsBox(pt.x, pt.y, 0, cmtBox(i))).pop();
+        if (hit) { this._selectTool('move'); this.sel = [hit]; this._refresh(); }      // tapping a comment that is already there selects it, ready to move, edit or delete
+        else this._openCmt(pt);
+      }
     } else if (tool === 'note') {
       if (pt) {
         const sn = snapNote(this.layout, pt.p, pt.y);
@@ -973,10 +1037,10 @@ class Annotator {
           this._tap = null;
         }
       } else {
-      const one = st.drag && !st.moved && st.drag.items.length === 1 && st.drag.items[0].t === 'fing' ? st.drag.items[0] : null;
+      const one = st.drag && !st.moved && st.drag.items.length === 1 && isText(st.drag.items[0]) ? st.drag.items[0] : null;
       const dbl = one && this._tap && this._tap.id === one.id && Date.now() - this._tap.t < 450;
       this._tap = one && !dbl ? { id: one.id, t: Date.now() } : null;
-      if (dbl && pt) { this._tap = null; this._openPop(pt); }                                  // double-tap a fingering: edit its number
+      if (dbl && pt) { this._tap = null; if (one.t === 'cmt') this._editSel(); else this._openPop(pt); }          // double-tap a fingering or comment: edit it
       else if (st.drag && st.moved && !st.drag.fixed) { op.add = st.drag.items.slice(); op.del = st.drag.snaps; }   // same ids: undo puts the old copies back
       else if (!st.drag) this.sel = null;                                                   // tapped empty space
       }
@@ -1089,10 +1153,10 @@ class Annotator {
   _wipeNotes(pt, h) {
     const st = this.st, A = this.anns;
     let any = false;
-    for (const it of A.items.filter(i => i.p === pt.p && (i.t === 'note' || i.t === 'fing'))) {
+    for (const it of A.items.filter(i => i.p === pt.p && (i.t === 'note' || isText(i)))) {
       let hit;
       if (it.t === 'note') hit = Math.abs(it.x - pt.x) < h + 0.35 * it.d && Math.abs(it.y - pt.y) < h + 0.35 * it.d;
-      else { const b = fingBox(it); hit = b.x0 < pt.x + h && b.x1 > pt.x - h && b.y0 < pt.y + h && b.y1 > pt.y - h; }
+      else { const b = textBox(it); hit = b.x0 < pt.x + h && b.x1 > pt.x - h && b.y0 < pt.y + h && b.y1 > pt.y - h; }
       if (hit) { A.items = A.items.filter(i => i !== it); st.op.del.push(it); any = true; }
     }
     return any;
@@ -1493,10 +1557,10 @@ class Annotator {
     const r = st.rect, A = this.anns, R1 = v => Math.round(v * 10) / 10;
     const x0 = Math.min(r.a[0], r.b[0]), x1 = Math.max(r.a[0], r.b[0]), y0 = Math.min(r.a[1], r.b[1]), y1 = Math.max(r.a[1], r.b[1]);
     if (x1 - x0 < 1 || y1 - y0 < 1) return;                              // (a ⌘-click without a drag does nothing)
-    for (const it of A.items.filter(i => i.p === r.p && (i.t === 'note' || i.t === 'fing'))) {
+    for (const it of A.items.filter(i => i.p === r.p && (i.t === 'note' || isText(i)))) {
       let hit;
       if (it.t === 'note') hit = it.x > x0 - 0.35 * it.d && it.x < x1 + 0.35 * it.d && it.y > y0 - 0.35 * it.d && it.y < y1 + 0.35 * it.d;
-      else { const b = fingBox(it); hit = b.x0 < x1 && b.x1 > x0 && b.y0 < y1 && b.y1 > y0; }
+      else { const b = textBox(it); hit = b.x0 < x1 && b.x1 > x0 && b.y0 < y1 && b.y1 > y0; }
       if (hit) { A.items = A.items.filter(i => i !== it); st.op.del.push(it); }
     }
     const it = { id: uid(), t: 'erase', p: r.p, pts: [[R1((x0 + x1) / 2), R1((y0 + y1) / 2)]], r: 0, rect: [R1((x1 - x0) / 2), R1((y1 - y0) / 2)] };
@@ -1579,12 +1643,13 @@ class Annotator {
   // ----- fingering -----
   // The Edit button: open the fingering editor on the selected fingering, the cursor after its last character.
   _editSel() {
-    const it = this.sel && this.sel.length === 1 && this.sel[0].t === 'fing' ? this.sel[0] : null;
+    const it = this.sel && this.sel.length === 1 && isText(this.sel[0]) ? this.sel[0] : null;
     if (!it || !this.anns || !this.v.geom || !this.v.view) return;
     const at = this._toLayer(it.p, it.x, it.y);
     if (!at) return;
     const lr = this.layer.getBoundingClientRect(), vr = this.v.view.getBoundingClientRect();
-    this._openPop({ b: this._blockFor(it), p: it.p, x: it.x, y: it.y, cx: lr.left + at[0] - vr.left, cy: lr.top + at[1] - vr.top, clientX: lr.left + at[0], clientY: lr.top + at[1] }, it);
+    const pt = { b: this._blockFor(it), p: it.p, x: it.x, y: it.y, cx: lr.left + at[0] - vr.left, cy: lr.top + at[1] - vr.top, clientX: lr.left + at[0], clientY: lr.top + at[1] };
+    if (it.t === 'cmt') this._openCmt(pt, it); else this._openPop(pt, it);
   }
 
   _openPop(pt, item) {
@@ -1629,6 +1694,50 @@ class Annotator {
     this.v.paint();
   }
 
+  // ----- comment -----
+  _openCmt(pt, item) {
+    this._closePop();
+    const hit = item || null;
+    this.cpending = { pt, existing: hit };
+    this.cinput.value = hit ? hit.s : '';
+    this.cpop.querySelector('.del').hidden = !hit;          // only a comment that is already there can be deleted
+    this.cpop.hidden = false;
+    const w = this.cpop.offsetWidth || 330, h = this.cpop.offsetHeight || 44;
+    const left = Math.min(Math.max(8, pt.clientX - w / 2), window.innerWidth - w - 8);
+    const top = pt.clientY + h + 24 > window.innerHeight ? pt.clientY - h - 18 : pt.clientY + 18;
+    this.cpop.style.left = `${left}px`;
+    this.cpop.style.top = `${Math.max(8, top)}px`;
+    this.cinput.focus();                                   // (opens the system keyboard on a touch screen)
+    if (hit) { const n = this.cinput.value.length; this.cinput.setSelectionRange(n, n); } else this.cinput.select();
+    this._clearHint();                                     // draws the preview where the comment will go
+  }
+
+  _closeCmt() {
+    this.cpending = null;
+    if (!this.cpop.hidden) { this.cpop.hidden = true; this.cinput.blur(); this._clearHint(); }
+  }
+
+  _commitCmt() {
+    const pd = this.cpending;
+    if (!pd || this.cpop.hidden) { this._closeCmt(); return; }
+    const s = this.cinput.value.replace(/\s+/g, ' ').trim().slice(0, CMT_MAX);
+    const A = this.anns, op = this._opNew();
+    if (pd.existing && s === pd.existing.s) { this._closeCmt(); return; }       // (unchanged)
+    if (pd.existing) { A.items = A.items.filter(i => i !== pd.existing); op.del.push(pd.existing); }
+    if (s) {
+      const it = { id: uid(), t: 'cmt', p: pd.pt.p, x: pd.existing ? pd.existing.x : pd.pt.x, y: pd.existing ? pd.existing.y : pd.pt.y, s,
+        d: pd.existing ? pd.existing.d : dAt(this.layout, pd.pt.p, pd.pt.y) };
+      const blk = this.v.geom.blocks.find(k => k === pd.pt.b) || this._blockFor(it);
+      if (blk) this._place(it, blk);
+      A.items.push(it); op.add.push(it);
+      if (pd.existing && this.sel && this.sel.some(x => x.id === pd.existing.id)) this.sel = [it];      // an edited comment stays selected
+    }
+    this._closeCmt();
+    A.commit(op);
+    this._refresh();
+    this.v.paint();
+  }
+
   // ----- hints (cursor previews) -----
   _sizeHint() {
     const r = this.layer.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -1641,6 +1750,16 @@ class Annotator {
     if (this.on && this.tool === 'move' && this.anns && this.v.geom) this._drawMove(c);
     this._drawMarquee(c);
     this._drawEraseRect(c);
+    if (this.cpending && !this.cpop.hidden && this.v.geom && this.v.view) {          // the comment, as typed, shown on the music where it will go (centred on the spot)
+      const lr = this.layer.getBoundingClientRect(), vr = this.v.view.getBoundingClientRect(), pt = this.cpending.pt, ex = this.cpending.existing;
+      const dpr = window.devicePixelRatio || 1, cs = this.v.scale, d = ex ? ex.d : dAt(this.layout, pt.p, pt.y);
+      const X = vr.left - lr.left + pt.cx, Y = vr.top - lr.top + pt.cy, txt = this.cinput.value, bx = cmtBox({ x: 0, y: 0, s: txt, d });
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const w = (bx.x1 - bx.x0) * cs, h = (bx.y1 - bx.y0) * cs;
+      c.fillStyle = 'rgba(154,52,18,.10)'; c.fillRect(X - w / 2, Y - h / 2, w, h);
+      c.lineWidth = 1.5; c.strokeStyle = 'rgba(154,52,18,.9)'; c.strokeRect(X - w / 2, Y - h / 2, w, h);
+      if (txt) { c.font = cmtFont(CMT_SIZE * d * cs); c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = 'rgba(154,52,18,.75)'; c.fillText(txt, X, Y); }
+    }
     if (this.pending && !this.pop.hidden && this.v.geom && this.v.view) {          // the fingering box stays where it was clicked while the number is chosen
       const lr = this.layer.getBoundingClientRect(), vr = this.v.view.getBoundingClientRect(), pt = this.pending.pt;
       c.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
@@ -1670,7 +1789,7 @@ class Annotator {
   // Blank space between systems is dropped from the screen, so a spot there would be invisible. Notes and fingerings
   // are therefore kept fully inside a block (and inside the music's width); a note keeps snapping to the staff grid.
   _half(it) {
-    if (it.t === 'fing') { const b = fingBox(it); return { w: (b.x1 - b.x0) / 2, h: (b.y1 - b.y0) / 2 }; }
+    if (isText(it)) { const b = textBox(it); return { w: (b.x1 - b.x0) / 2, h: (b.y1 - b.y0) / 2 }; }
     return { w: 0.7 * it.d, h: 0.55 * it.d };
   }
 
@@ -1703,7 +1822,7 @@ class Annotator {
     const L = this.layout;
     let changed = false;
     for (const it of this.anns.items) {
-      if (it.t !== 'fing' && it.t !== 'note' && it.t !== 'hl') continue;
+      if (!isText(it) && it.t !== 'note' && it.t !== 'hl') continue;
       const bl = L.blocks.filter(k => k.p === it.p);
       if (!bl.length) continue;
       if (it.t === 'hl') {
@@ -1730,7 +1849,7 @@ class Annotator {
 
   // Bounding box of an item in page units.
   _boxOf(it) {
-    if (it.t === 'fing') return fingBox(it);
+    if (isText(it)) return textBox(it);
     if (it.t === 'note') { const r = 0.95 * it.d; return { x0: it.x - r, x1: it.x + r, y0: it.y - r, y1: it.y + r }; }
     if (it.t === 'erase' && it.rows) {
       let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
@@ -1922,7 +2041,7 @@ class Annotator {
     const cs = this.v.scale, tol = 16 / cs;
     const on = this.anns.items.filter(i => i.p === pt.p);
     const last = f => { for (let k = on.length - 1; k >= 0; k--) if (f(on[k])) return on[k]; return null; };
-    const it = last(i => i.t === 'fing' && circleHitsBox(pt.x, pt.y, tol * 0.6, fingBox(i)))
+    const it = last(i => isText(i) && circleHitsBox(pt.x, pt.y, tol * 0.6, textBox(i)))
       || last(i => i.t === 'note' && Math.hypot(i.x - pt.x, i.y - pt.y) <= Math.max(0.95 * i.d, tol))
       || last(i => i.t === 'hl' && pt.x >= i.x0 && pt.x <= i.x1 && pt.y >= i.y0 && pt.y <= i.y1)
       || last(i => i.t === 'erase' && i.rows && (b => pt.x >= b.x0 - tol * 0.3 && pt.x <= b.x1 + tol * 0.3 && pt.y >= b.y0 - tol * 0.3 && pt.y <= b.y1 + tol * 0.3)(this._boxOf(i)))
@@ -1945,28 +2064,30 @@ class Annotator {
     }
     const hit = pt ? this._hit(pt) : null;
     let onSel = !!hit && !!this.sel && hit.some(h => this.sel.some(s => s.id === h.id));
-    let grab = hit;
-    if (!onSel && this.sel) {      // anywhere inside the selection's box counts as pressing it
-      const lr = this.layer.getBoundingClientRect(), lx = e.clientX - lr.left, ly = e.clientY - lr.top;
-      if (this.sel.some(s => { const f = this._frameOf(s); return f && lx >= f.x0 && lx <= f.x1 && ly >= f.y0 && ly <= f.y1; })) { onSel = true; grab = this.sel; }
-    }
+    const lr = this.layer.getBoundingClientRect(), lx = e.clientX - lr.left, ly = e.clientY - lr.top;
+    const inFrame = s => { const f = this._frameOf(s); return f && lx >= f.x0 && lx <= f.x1 && ly >= f.y0 && ly <= f.y1; };
+    if (!onSel && this.sel && this.sel.some(inFrame)) onSel = true;       // anywhere inside the selection's box counts as pressing it
     if (e.shiftKey && onSel) {                               // shift-click on something selected: take it out of the selection (however it got selected)
-      const lr = this.layer.getBoundingClientRect(), lx = e.clientX - lr.left, ly = e.clientY - lr.top;
-      st.deselect = hit && hit.some(h => this.sel.some(s => s.id === h.id)) ? hit
-        : this.sel.filter(s => { const f = this._frameOf(s); return f && lx >= f.x0 && lx <= f.x1 && ly >= f.y0 && ly <= f.y1; });
+      st.deselect = hit && hit.some(h => this.sel.some(s => s.id === h.id)) ? hit : this.sel.filter(inFrame);
       return;
     }
-    if (e.pointerType === 'mouse' && !onSel) {               // a mouse drag that starts on something not yet selected draws a selection marquee; a plain click selects what is under it. (Pressing on a selected annotation drags it, as touch does)
-      const lr = this.layer.getBoundingClientRect();
-      st.marquee = { x0: e.clientX - lr.left, y0: e.clientY - lr.top, x1: e.clientX - lr.left, y1: e.clientY - lr.top, hit, on: false, add: e.shiftKey && this.sel ? this.sel.slice() : null };
+    let grab;
+    if (e.shiftKey && hit) {                                 // shift-press on something else: it joins the selection at once, and a drag takes the whole selection along
+      const have = new Set((this.sel || []).map(i => i.id));
+      grab = (this.sel || []).concat(hit.filter(h => !have.has(h.id)));
+    } else if (onSel) grab = this.sel;                       // pressing the selection drags all of it
+    else if (hit) grab = hit;                                // pressing an annotation selects it, and a drag moves it (a drag never starts a marquee on an annotation)
+    else if (e.pointerType === 'mouse') {                    // a mouse drag that starts on empty music draws a selection marquee; a plain click there deselects (with shift, the selection stays)
+      st.marquee = { x0: lx, y0: ly, x1: lx, y1: ly, hit: null, on: false, add: e.shiftKey && this.sel ? this.sel.slice() : null };
       return;
-    }
-    if (!grab) { this.sel = null; this._refresh(); return; }
+    } else { this.sel = null; this._refresh(); return; }
     this.sel = grab;
-    const scr = grab[0].t === 'hl' ? null : this._screenOf(grab[0]);
-    st.drag = { items: grab, snaps: grab.map(i => ({ ...i, pts: i.pts ? i.pts.map(q => q && q.slice()) : undefined })), sx, sy,
-      ox: scr ? scr.cx - sx : 0, oy: scr ? scr.cy - sy : 0,          // grab offset, in screen px
-      rect0: grab[0].t === 'hl' ? this._hlScreenRect(grab) : null, moved: false, fixed: grab.every(i => this._fixed(i)) };
+    const hls = new Map();                                   // highlights move by their screen rectangle (a box that spans systems is several pieces with one gid)
+    for (const i of grab) if (i.t === 'hl') (hls.get(i.gid) || hls.set(i.gid, []).get(i.gid)).push(i);
+    const st0 = new Map();                                   // where each of the others is on screen now
+    for (const i of grab) if (i.t !== 'hl') { const p0 = this._screenOf(i); if (p0) st0.set(i.id, p0); }
+    st.drag = { items: grab, snaps: grab.map(i => ({ ...i, pts: i.pts ? i.pts.map(q => q && q.slice()) : undefined })), sx, sy, st0,
+      hls: [...hls.values()].map(g => ({ cur: g, r0: this._hlScreenRect(g) })), moved: false, fixed: grab.every(i => this._fixed(i)) };
     this._refresh();
     this._clearHint();
   }
@@ -1986,19 +2107,25 @@ class Annotator {
       if (k.includes('s')) y1 = Math.max(r.y1 + dy, y0 + MIN);
       d.items = this._hlMoveTo(d.items, { x0: Math.max(0, x0), x1: Math.min(vr.width, x1), y0: Math.max(0, y0), y1: Math.min(vr.height, y1) });
       this.sel = d.items;
-    } else if (d.items[0].t === 'hl') {                      // highlights keep their size
-      if (!d.rect0) return;
-      const dx = px - d.sx, dy = py - d.sy, r = d.rect0;
-      d.items = this._hlMoveTo(d.items, { x0: r.x0 + dx, x1: r.x1 + dx, y0: r.y0 + dy, y1: r.y1 + dy });
-      this.sel = d.items;
-    } else if (d.items[0].t === 'erase') {
-      const at = this._atCss(px + d.ox, py + d.oy);
-      this._strokeTo(d.items[0], d.snaps[0], at.p, at.x, Math.min(Math.max(at.y, at.b.y0), at.b.y1));
-    } else {
-      const it = d.items[0], at = this._atCss(px + d.ox, py + d.oy);
-      it.p = at.p; it.x = at.x; it.y = at.y;
-      if (it.t === 'note') { const sn = snapNote(this.layout, it.p, it.y); it.y = sn.y; it.d = sn.d; }   // stay on a line or space
-      this._place(it, at.b);
+    } else {                                                 // the whole selection moves by the pointer's travel (highlights keep their size)
+      const dx = px - d.sx, dy = py - d.sy, snap = new Map(d.snaps.map(i => [i.id, i])), out = [];
+      for (const it of d.items) {
+        if (it.t === 'hl') continue;
+        out.push(it);
+        const p0 = d.st0.get(it.id);
+        if (!p0 || this._fixed(it)) continue;
+        const at = this._atCss(p0.cx + dx, p0.cy + dy);
+        if (it.t === 'erase') { this._strokeTo(it, snap.get(it.id), at.p, at.x, Math.min(Math.max(at.y, at.b.y0), at.b.y1)); continue; }
+        it.p = at.p; it.x = at.x; it.y = at.y;
+        if (it.t === 'note') { const sn = snapNote(this.layout, it.p, it.y); it.y = sn.y; it.d = sn.d; }   // stay on a line or space
+        this._place(it, at.b);
+      }
+      for (const g of d.hls) {
+        if (g.r0) g.cur = this._hlMoveTo(g.cur, { x0: g.r0.x0 + dx, x1: g.r0.x1 + dx, y0: g.r0.y0 + dy, y1: g.r0.y1 + dy });
+        out.push(...g.cur);
+      }
+      d.items = out;
+      this.sel = out;
     }
     this._paintSoon();
   }
@@ -2015,11 +2142,15 @@ class Annotator {
       A.undoStack.push(op); A.redoStack.length = 0;
       this.nudgeOp = { key, op };
     }
-    if (this.sel[0].t === 'hl') {
-      const r = this._hlScreenRect(this.sel);
-      if (r) { this.sel = this._hlMoveTo(this.sel, { x0: r.x0 + sx * px, x1: r.x1 + sx * px, y0: r.y0 + sy * px, y1: r.y1 + sy * px }); this.nudgeOp.op.add = this.sel.slice(); }
-    } else {
-      for (const it of this.sel) {                                          // move in screen space so it can cross into the next system
+    {
+      const groups = new Map();                                             // highlights nudge by their rectangle, a group (one gid) at a time
+      for (const i of this.sel) if (i.t === 'hl') (groups.get(i.gid) || groups.set(i.gid, []).get(i.gid)).push(i);
+      const hlOut = [];
+      for (const g of groups.values()) {
+        const r = this._hlScreenRect(g);
+        hlOut.push(...(r ? this._hlMoveTo(g, { x0: r.x0 + sx * px, x1: r.x1 + sx * px, y0: r.y0 + sy * px, y1: r.y1 + sy * px }) : g));
+      }
+      for (const it of this.sel.filter(i => i.t !== 'hl')) {                // move in screen space so it can cross into the next system
         const s = this._screenOf(it);
         if (!s) continue;
         if (it.t === 'erase') {
@@ -2041,6 +2172,7 @@ class Annotator {
         }
         it.p = next.p; it.x = next.x; it.y = next.y; it.d = next.d;
       }
+      if (groups.size) { this.sel = this.sel.filter(i => i.t !== 'hl').concat(hlOut); this.nudgeOp.op.add = this.sel.slice(); }
     }
     A._schedule();
     this._refresh();
@@ -2141,7 +2273,7 @@ class Annotator {
       if (!e.repeat) { this.setOn(true); this._selectTool(tool); this._clearHint(); }
       return true;
     }
-    if (!this.pop.hidden) return false;
+    if (!this.pop.hidden || !this.cpop.hidden) return false;
     if (tool && !e.repeat) { if (!this.menu.hidden) this._closeMenu(); this._selectTool(tool); this._clearHint(); return true; }
     if (tool) return true;
     if (this.tool !== 'move' || !this.sel) return false;
@@ -2156,8 +2288,8 @@ class Annotator {
     this._clearHint();
     this.layer.classList.toggle('off', !pt);                // off the music (the grey around it) the pointer is the plain arrow
     // the fingering box replaces the mouse pointer, but only where a box is drawn: off the music (the grey around it) the pointer shows
-    this.layer.classList.toggle('hint-on', (this.tool === 'fing' || this.tool === 'erase' || this.tool === 'note') && !!this.on && (!!pt || !!(this.pending && !this.pop.hidden)));
-    if (!this.on || !pt || (this.pending && !this.pop.hidden)) return;       // (while a fingering is being typed, its box stays put)
+    this.layer.classList.toggle('hint-on', (this.tool === 'fing' || this.tool === 'erase' || this.tool === 'note' || this.tool === 'cmt') && !!this.on && (!!pt || !!(this.pending && !this.pop.hidden) || !!(this.cpending && !this.cpop.hidden)));
+    if (!this.on || !pt || (this.pending && !this.pop.hidden) || (this.cpending && !this.cpop.hidden)) return;       // (while a fingering is being typed, its box stays put)
     const lr = this.layer.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, cs = this.v.scale;
     if (this.hint.width !== Math.round(lr.width * dpr) || this.hint.height !== Math.round(lr.height * dpr)) this._sizeHint();   // the screen changed size without a resize event (e.g. the iPad's toolbars): stretched previews would sit off the finger
     const c = this.hint.getContext('2d');
@@ -2165,6 +2297,10 @@ class Annotator {
     const X = e.clientX - lr.left, Y = e.clientY - lr.top;
     if (this.tool === 'fing') {                            // the pointer is a box the size of one fingering character
       this._drawFingBox(c, pt, X, Y);
+    } else if (this.tool === 'cmt') {                      // the pointer is the reddish box the comment will be typed into
+      const d = dAt(this.layout, pt.p, pt.y), bx = cmtBox({ x: 0, y: 0, s: '', d }), w = (bx.x1 - bx.x0) * cs, h = (bx.y1 - bx.y0) * cs;
+      c.fillStyle = 'rgba(154,52,18,.10)'; c.fillRect(X - w / 2, Y - h / 2, w, h);
+      c.lineWidth = 1.5; c.strokeStyle = 'rgba(154,52,18,.9)'; c.strokeRect(X - w / 2, Y - h / 2, w, h);
     } else if (this.tool === 'erase') {
       const half = ERASER_SIDE * dAt(this.layout, pt.p, pt.y) * cs / 2;      // the pointer is the square the eraser covers
       this._drawEraseBox(c, X, Y, half);
