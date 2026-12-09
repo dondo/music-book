@@ -139,7 +139,7 @@ window.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;                          // leave browser shortcuts (⌘0, ⌘-, ⌘+...) alone
   switch (e.key) {
     case 'ArrowRight': case 'PageDown': viewer.next(); break;
-    case 'ArrowDown': viewer.layout ? viewer.scrollStaff(1) : viewer.next(); break;
+    case 'ArrowDown': viewer.layout ? viewer.scrollStaff(1) : viewer.next(); break;       // (↓ and the bottom triangle bring the next staff up from below; ↑ and the top triangle bring the one before down from above)
     case ' ': e.shiftKey ? viewer.prev() : viewer.next(); break;
     case 'ArrowLeft': case 'PageUp': viewer.prev(); break;
     case 'ArrowUp': viewer.layout ? viewer.scrollStaff(-1) : viewer.prev(); break;

@@ -97,9 +97,6 @@ body.dragging #drop-hint { display: grid; }
 #viewer[hidden] { display: none; }
 .stage { position: absolute; inset: 0; display: grid; place-items: center; cursor: pointer; user-select: none;
   touch-action: pan-y; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-.gutter { position: absolute; left: 0; right: 0; height: 64px; pointer-events: none; z-index: 1; }   /* hints for the one-staff scroll bands (see GUTTER in viewer.js) */
-.gutter-top { top: 0; background: linear-gradient(rgba(128, 128, 128, .28), rgba(128, 128, 128, 0)); }
-.gutter-bottom { bottom: 0; background: linear-gradient(rgba(128, 128, 128, 0), rgba(128, 128, 128, .28)); }
 .stage canvas.page { background: #fff; display: block; box-shadow: 0 2px 18px rgba(0, 0, 0, .5); }
 .zoom { display: flex; gap: 4px; opacity: .85; transition: opacity .2s; }
 .zoom:focus-within { opacity: 1; }
@@ -479,3 +476,11 @@ dialog#ask-dialog { width: min(420px, 92vw); }
 /* where there is a keyboard, the first letter of a tool's name (its key) is underlined when the names show */
 .kbd .ann-bar.mode-words .lbl .key { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) { .ann-bar.mode-words .lbl .key { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; } }
+
+/* the middle of the screen hides the buttons (and shows them again); the pencil's toolbar stays while annotating */
+#viewer.no-buttons .viewer-settings, #viewer.no-buttons .viewer-menu, #viewer.no-buttons .close,
+#viewer.no-buttons .piece-prev, #viewer.no-buttons .piece-next, #viewer.no-buttons:not(.annotating) .ann-bar { display: none; }
+
+/* debugging only (MUSIC_BOOK_DEBUG_ZONES in local.js): the tap zones */
+.zones-debug { position: absolute; pointer-events: none; z-index: 1; }
+.zones-debug line, .zones-debug rect { fill: none; stroke: rgba(128, 128, 128, .5); stroke-width: 1.5; stroke-dasharray: 6 5; }

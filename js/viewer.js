@@ -10,7 +10,7 @@ const PAD = 12;               // breathing room around the music, in CSS px
 const MIN_ZOOM = 0.3;
 const SLIDE_MS = 400;         // how long each staff takes to slide in (a plain linear slide; a page turn of n staves takes n times this); local.js can set MUSIC_BOOK_SLIDE_MS to slow it down for debugging
 const MAX_QUEUE = 12;         // most one-staff scrolls waiting their turn (a held key repeats faster than the slides can play)
-const GUTTER = 64;            // height of the margin bands at the top and bottom of the screen that scroll by one staff, in CSS px
+const CENTER_MIN = 128;        // touch: the middle square that does nothing is at least this many CSS px across (two finger-widths)
 const ARM_WINDOW = 20000;                  // a second turn past the end of a piece counts if it comes within this long
 
 class Viewer {
@@ -28,6 +28,7 @@ class Viewer {
     this.menu = root.querySelector('.viewer-menu');
     this.menuBtn = root.querySelector('.viewer-settings');
     this.downloadBtn = root.querySelector('.vm-download');
+    try { if (localStorage.getItem('mb-hide-buttons') === '1') root.classList.add('no-buttons'); } catch {}
     this.busyEl = root.querySelector('.busy');
     this.piece = null;
     this.doc = null;
@@ -86,20 +87,56 @@ class Viewer {
         return;
       }
       if (Math.abs(dx) > 12 || Math.abs(dy) > 12) return;     // a drag that isn't a clear sideways swipe is not a tap either
-      const rect = this.stage.getBoundingClientRect();
-      if (this.layout) {                                      // margin bands: the top one brings the next staff in, the bottom one the one before
-        if (e.clientY - rect.top < GUTTER) { this.scrollStaff(1); return; }
-        if (rect.bottom - e.clientY < GUTTER) { this.scrollStaff(-1); return; }
-      }
-      (e.clientX - rect.left) < rect.width / 3 ? this.prev() : this.next();
+      // The zones are measured on the displayed music (the page, corner to corner), whatever the pointer: a square in the middle (at least two finger-widths
+      // across) shows or hides the buttons; around it four triangles meet at the middle: left = previous page, right = next page, top and bottom = one staff.
+      const rect = this._zoneRect(), w = rect.width, h = rect.height, mx = e.clientX - rect.left - w / 2, my = e.clientY - rect.top - h / 2;
+      const side = this._zoneSide(w, h);
+      if (Math.abs(mx) <= side / 2 && Math.abs(my) <= side / 2) { this.toggleButtons(); return; }
+      if (this.layout && Math.abs(my) * w > Math.abs(mx) * h) this.scrollStaff(my < 0 ? -1 : 1);
+      else mx < 0 ? this.prev() : this.next();                // (without one-staff scrolling there are no top and bottom triangles: the left half is previous, the right half next)
     });
 
     let t = null;
     window.addEventListener('resize', () => {
+      this._drawZones();
       if (!this.isOpen || this.busy) return;
       clearTimeout(t);
       t = setTimeout(() => { this._repack(); this.render(); }, 150);
     });
+  }
+
+  _zoneRect() {                                           // the displayed music, where it comes to rest (a slide in progress moves the canvas, so its transform is not used)
+    const s = this.stage.getBoundingClientRect(), c = this.view && this.view.isConnected ? this.view : null;
+    if (!c || !c.offsetWidth) return s;
+    const w = Math.min(c.offsetWidth, s.width), h = Math.min(c.offsetHeight, s.height);
+    return { left: s.left + (s.width - w) / 2, top: s.top + (s.height - h) / 2, width: w, height: h };
+  }
+  _zoneSide(w, h) { return Math.max(CENTER_MIN, 0.2 * Math.min(w, h)); }       // the middle square that shows/hides the buttons
+
+  // Debugging only (local.js sets MUSIC_BOOK_DEBUG_ZONES): faint grey lines marking the tap zones.
+  _drawZones() {
+    if (!window.MUSIC_BOOK_DEBUG_ZONES || !this.isOpen) return;
+    if (!this._zones) {
+      this._zones = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      this._zones.setAttribute('class', 'zones-debug'); this._zones.setAttribute('aria-hidden', 'true');
+      this.root.append(this._zones);
+    }
+    const r = this._zoneRect(), w = r.width, h = r.height, s = this._zoneSide(w, h), cx = w / 2, cy = h / 2, q = s / 2;
+    const k = q / Math.max(cx, cy), ln = (a, b, c, d) => `<line x1="${a}" y1="${b}" x2="${c}" y2="${d}"/>`;
+    let g = `<rect x="${cx - q}" y="${cy - q}" width="${s}" height="${s}"/>`;
+    if (this.layout) for (const sx of [-1, 1]) for (const sy of [-1, 1]) g += ln(cx + sx * cx, cy + sy * cy, cx + sx * cx * k, cy + sy * cy * k);   // four triangles
+    else g += ln(cx, 0, cx, cy - q) + ln(cx, cy + q, cx, h);                                                                                     // (no staves: left half / right half)
+    Object.assign(this._zones.style, { left: r.left + 'px', top: r.top + 'px', width: w + 'px', height: h + 'px' });
+    this._zones.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    this._zones.innerHTML = g;
+  }
+
+  // The middle of the screen shows or hides the buttons (settings, close, previous/next piece, the pencil). Kept for all pieces, on this device.
+  toggleButtons(show) {
+    const hide = show === undefined ? !this.root.classList.contains('no-buttons') : !show;
+    this.root.classList.toggle('no-buttons', hide);
+    if (hide) this.closeMenu();
+    try { localStorage.setItem('mb-hide-buttons', hide ? '1' : '0'); } catch {}
   }
 
   get isOpen() { return !!this.doc; }
@@ -676,6 +713,7 @@ class Viewer {
     const my = ++this.token;
     this.updateIndicator();
     this.updateZoomLabel();
+    this._drawZones();
     const idx = this.screen;
     const canvas = await this._screenCanvas(idx);
     if (!canvas || my !== this.token) return;              // superseded by a newer render
@@ -709,6 +747,7 @@ class Viewer {
 
   // Redraw the current screen: the music, then the annotations on top.
   paint() {
+    queueMicrotask(() => this._drawZones());
     if (!this.view || !this.base) return;
     const ctx = this.view.getContext('2d');
     ctx.globalCompositeOperation = 'source-over';
