@@ -207,7 +207,7 @@ class Viewer {
     this.zoomBox.hidden = !layout;
     this.hasExtras = !!layout && layout.blocks.some(b => b.kind === 'header' || b.kind === 'footer');
     this.zoom = Number(piece.zoom) > 0 ? piece.zoom : 1;
-    this.n = Number(piece.zoomN) >= 1 ? Math.floor(piece.zoomN) : null;      // staves per screen (null: work it out from the saved size)
+    this.n = Number(piece.zoomN) >= 1 ? Math.floor(piece.zoomN) : (piece.zoom > 0 ? null : this.getOptions?.().defaultStaves ?? null);      // staves per screen (null: work it out from the saved size; a piece never zoomed starts at the default staves on screen)
     this.beforeOne = null;
     this.pendingAnchor = null;
     this._q = [];
@@ -331,15 +331,21 @@ class Viewer {
   // What a drawn screen depends on (size, headers shown, staves per screen, where the window starts, pixel ratio).
   _ck(h, t) { return `${this.scale.toFixed(4)}|${h}|${this.hideExtras ? 1 : 0}|${this.n}|${t}|${window.devicePixelRatio || 1}`; }
 
-  // How many staves a page turn moves: all of them, or (setting "Turn leaves one staff") one fewer, so the staff at the edge you turn away from
-  // stays on the page, at the opposite edge.
-  _stride(n = this.n) { return this.getOptions?.().pageTurnOverlap && n > 1 ? n - 1 : n; }
+  // How many staves a page turn (left/right) moves, as its scroller decides.
+  _stride(n = this.n) { return this._handler('lr', n)?.adv ?? n; }
+
+  // Scrollers: how a turn from the left/right ('lr') or up/down ('ud') controls behaves with `N` staves on screen now: how many staves it moves,
+  // whether it slides, and how fast.
+  _handler(which, N = this.n) {
+    const h = this.getOptions?.().handlers?.[which];
+    return h ? { adv: MB.pageHandlers.advance(h, N, this.getOptions?.().defaultStaves || 4), smooth: h.smooth, ms: h.ms } : null;
+  }
 
   // While a slide plays, draw the screen the next scroll will need, so it is ready the moment this slide ends.
   _preBuild(dirHint) {
     if (!this.layout || !this.groups?.length) return;
     const G = this.groups.length, k = this.n, t = this.winStarts[this.screen] ?? 0;
-    const t2 = Math.max(0, Math.min(G - k, t + (this._q.length ? this._q[0] : dirHint)));
+    const t2 = Math.max(0, Math.min(G - k, t + (this._q.length ? this._q[0] : dirHint) * (this._handler('ud')?.adv ?? 1)));
     if (t2 === t) return;
     const key = this._ck(this._geometry().h, t2);
     if (this._pre?.key === key) return;
@@ -524,7 +530,7 @@ class Viewer {
   async _scrollOne(dir) {
     if (!this.doc || !this.layout || !this.groups?.length) return false;
     const G = this.groups.length, k = this.n, t = this.winStarts[this.screen] ?? 0;
-    const want = Math.max(0, Math.min(G - k, t + dir));
+    const want = Math.max(0, Math.min(G - k, t + dir * (this._handler('ud')?.adv ?? 1)));
     if (want === t) { this.flashIndicator(); return false; }
     this._armed = null; this._ret = null;
     const old = { view: this.view, geom: this.geom, t };
@@ -540,16 +546,17 @@ class Viewer {
   // how many blocks of the strip the two pictures do NOT share (when they share none, the new one simply follows the old one).
   _slideFor(old, t2, page) {
     if (!old.view || !old.geom || t2 === old.t) return null;
+    const H = this._handler(page ? 'lr' : 'ud');
+    if (H && !H.smooth) return null;                       // this handler jumps
     const d = Math.abs(t2 - old.t), dir = t2 > old.t ? 1 : -1;
     const from = dir > 0 ? old.t : t2;                      // the groups that are only in the picture that is going away / coming in
     const m = this.groups.slice(from, from + Math.min(d, this.n)).reduce((a, g) => a + g.ks.length, 0);
-    return { dir, view: old.view, geom: old.geom, m, full: d >= this.n, page, d };
+    return { dir, view: old.view, geom: old.geom, m, full: d >= this.n, page, d, ms: H?.ms };
   }
 
-  // Milliseconds per staff for this slide: the Scrolling settings (a debugging override in local.js wins over both).
+  // Milliseconds per staff for this slide: its scroller's speed (a debugging override in local.js wins).
   _slideMs(sl) {
-    const o = this.getOptions?.() || {};
-    return window.MUSIC_BOOK_SLIDE_MS || (sl.page ? o.pageScrollMs : o.staffScrollMs) || SLIDE_MS;
+    return window.MUSIC_BOOK_SLIDE_MS || sl.ms || SLIDE_MS;
   }
 
   // Finish (instantly) a slide that is still running and take the old picture off the screen.
@@ -725,7 +732,7 @@ class Viewer {
       this.base = canvas; this.view = view; this.geom = canvas._geom;
       this.stage.replaceChildren(view);                    // swap in only when ready: no blank flash
       this.paint();                                        // after attaching: the annotation overlay measures the canvas on screen
-      if (slide?.view && slide.view.isConnected === false && this.getOptions?.().smoothScroll !== false && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (slide?.view && slide.view.isConnected === false && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         const done = this._slideIn(view, slide);
         if (done) {
           if (slide.page) { this._screenCanvas(idx + 1); this._screenCanvas(idx - 1); }     // (a page turn: have the neighbouring screens ready)

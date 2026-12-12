@@ -155,8 +155,6 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 .set-sec { border-top: 1px solid var(--line); margin-top: 14px; }
 .set-sec > summary { cursor: pointer; padding: 10px 0 6px; font-size: 16px; font-weight: 600; list-style-position: inside; }
 .set-sec[open] > summary { padding-bottom: 0; }
-.speeds[hidden] { display: none; }
-.speeds > summary { cursor: pointer; padding: 6px 0; font-size: 14px; font-weight: 600; }
 .slider-row { display: grid; grid-template-columns: 6.5em minmax(0, 1fr) 8.5em; gap: 8px; align-items: center; padding: 4px 0; }
 .slider-row input[type=range] { width: 100%; }
 .slider-val { text-align: right; font-variant-numeric: tabular-nums; }
@@ -484,3 +482,70 @@ dialog#ask-dialog { width: min(420px, 92vw); }
 /* debugging only (MUSIC_BOOK_DEBUG_ZONES in local.js): the tap zones */
 .zones-debug { position: absolute; pointer-events: none; z-index: 1; }
 .zones-debug line, .zones-debug rect { fill: none; stroke: rgba(128, 128, 128, .5); stroke-width: 1.5; stroke-dasharray: 6 5; }
+
+/* the New Page Handler dialog (work in progress; shown only where local.js turns it on) */
+.new-handler { margin-top: 12px; }
+.manage-scrollers { margin: 12px 0; }
+.manage-scrollers summary { cursor: pointer; padding: 4px 0; }
+.sc-note { margin-top: 18px; }
+.sc-welcome { margin: 0 0 6px; font-size: 13px; }
+.sc-item { padding: 0 0 4px; }
+.sc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.15; }
+.sc-desc { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-row { display: flex; align-items: center; gap: 8px; padding: 0; }
+.sc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+dialog#confirm-scroller { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; width: min(380px, calc(100vw - 24px)); }
+dialog#confirm-scroller::backdrop { background: rgba(0,0,0,.5); }
+#confirm-scroller h2 { margin: 0 0 10px; font-size: 18px; }
+.ph-actions { gap: 8px; }
+dialog#handler-dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; width: min(460px, calc(100vw - 24px)); }
+dialog#handler-dialog::backdrop { background: rgba(0,0,0,.5); }
+#handler-dialog h2 { margin: 0 0 12px; font-size: 18px; }
+.ph-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
+.ph-label { min-width: 9em; }
+.ph-val { min-width: 2.6em; text-align: center; font-variant-numeric: tabular-nums; }
+.ph-row button { width: 34px; height: 34px; padding: 0; }
+.ph-check { display: flex; align-items: center; gap: 8px; padding: 8px 0; cursor: pointer; }
+.ph-check input { width: 18px; height: 18px; }
+#handler-dialog .slider-row[hidden] { display: none; }
+.ph-actions { display: flex; justify-content: flex-end; padding-top: 12px; }
+.ph-row select { height: 34px; font-size: 15px; padding: 0 8px; }
+
+.ph-row.ph-center { justify-content: center; }
+.ph-rule { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+.ph-row .ph-label { min-width: 0; }
+.ph-row.ph-center .ph-label { margin-right: 4px; }
+#handler-dialog h3 { margin: 14px 0 2px; }
+
+.ph-row { gap: 14px; }
+.ph-step { display: inline-flex; align-items: center; gap: 2px; }
+.ph-row.ph-center .ph-label { margin-right: 0; }
+.ph-head { display: flex; align-items: center; gap: 22px; margin-top: 14px; }
+.ph-head h3 { margin: 0; }
+.ph-head .ph-check { padding: 0; }
+#handler-dialog .ph-head h3 { margin: 0; }
+#handler-dialog .ph-head { margin-top: 16px; }
+.ph-val { min-width: 1.7em; }
+
+.ph-field { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; }
+.ph-field input, .ph-field textarea { font: inherit; font-size: 15px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; box-sizing: border-box; width: 100%; }
+.ph-field textarea { resize: none; overflow: hidden; line-height: 1.35; min-height: 0; }
+
+.ph-field.ph-name { flex-direction: row; align-items: center; gap: 10px; }
+.ph-field.ph-name input { flex: 1; width: auto; }
+.ph-desc { padding: 10px 0 0; }
+.ph-desc summary { cursor: pointer; padding: 4px 0; }
+.ph-desc textarea { margin-top: 6px; font: inherit; font-size: 15px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; box-sizing: border-box; width: 100%; resize: none; overflow: hidden; line-height: 1.35; }
+
+.ph-note { margin: -2px 0 8px; }
+
+.help-q { width: 22px; height: 22px; padding: 0; margin-left: 8px; border-radius: 50%; font-size: 13px; line-height: 1; border: 1px solid var(--line); background: transparent; color: var(--muted, inherit); cursor: help; flex: none; }
+.help-q:hover, .help-q:focus-visible { background: var(--panel-2, rgba(128,128,128,.2)); }
+.mb-tip { position: fixed; z-index: 10; padding: 8px 10px; border-radius: 8px; font-size: 14px; line-height: 1.35; background: #111; color: #fff; border: 1px solid #555; box-shadow: 0 4px 14px rgba(0,0,0,.35); pointer-events: none; }
+.mb-tip[hidden] { display: none; }
+
+.bind-group { margin: 8px 0; padding: 2px 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--text) 4%, transparent); }
+.bind-group .bind-item:first-child { border-bottom: 1px solid var(--line); }
+.bind-group .binding-hint { margin: -2px 0 8px; }
+
+.bind-msg { color: #ffb454; font-size: 14px; }

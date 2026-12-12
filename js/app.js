@@ -49,11 +49,13 @@ const settings = loadSettings();
 const midi = new MidiInput();
 // The settings that are synced across devices (see sync.js): read as one record, or replaced by a newer one from another device.
 MB.settingsSync = {
-  get: () => ({ u: Math.max(settings.u || 0, MB.getThemeU()), v: { theme: MB.getTheme(), autoAdvance: !!settings.autoAdvance, hideExtras: !!settings.hideExtras, midiBindings: structuredClone(settings.midiBindings) } }),
+  get: () => ({ u: Math.max(settings.u || 0, MB.getThemeU()), v: { theme: MB.getTheme(), autoAdvance: !!settings.autoAdvance, hideExtras: !!settings.hideExtras, midiBindings: structuredClone(settings.midiBindings), keyBindings: structuredClone(settings.keyBindings || {}), scrollers: structuredClone(settings.scrollers || null) } }),
   apply(v, u) {
     if (v.theme && v.theme !== MB.getTheme()) MB.applyTheme(v.theme, u);
     settings.autoAdvance = !!v.autoAdvance; settings.hideExtras = !!v.hideExtras;
     if (v.midiBindings) settings.midiBindings = structuredClone(v.midiBindings);
+    if (v.keyBindings) settings.keyBindings = structuredClone(v.keyBindings);
+    if (v.scrollers) settings.scrollers = structuredClone(v.scrollers);
     settings.u = u; saveSettings(settings, true);
   },
 };
@@ -88,13 +90,17 @@ const viewer = new Viewer($('#viewer'), {
   onOpen: () => { openedId = viewer.piece?.id || openedId; saveSession(); },
   onAnnotate: saveSession,
   getOptions: () => ({ autoAdvance: !!settings.autoAdvance, hideExtras: !!settings.hideExtras, closePaletteOnOpen: !!settings.closePaletteOnOpen, resumePosition: !!settings.resumePosition,
-    pageTurnOverlap: settings.pageTurn !== 'all', smoothScroll: settings.smoothScroll !== false, staffScrollMs: Number(settings.staffScrollMs) || 400, pageScrollMs: Number(settings.pageScrollMs) || 250 }),
+    defaultStaves: Math.min(12, Math.max(1, Math.floor(settings.defaultStaves) || 4)),
+    handlers: { ud: MB.pageHandlers.pick(settings, settings.handlerUD, 'nibbles'), lr: MB.pageHandlers.pick(settings, settings.handlerLR, 'smooth') } }),
   onOptionChange: o => { Object.assign(settings, o); saveSettings(settings); },
 });
 
 MB.viewer = viewer;          // handy for tests and the console
+MB.bindings = bindings;
 bindings.setHandler('next', () => { if (viewer.isOpen) viewer.next(); });
 bindings.setHandler('prev', () => { if (viewer.isOpen) viewer.prev(); });
+bindings.setHandler('down', () => { if (viewer.isOpen) viewer.layout ? viewer.scrollStaff(1) : viewer.next(); });      // (like ↓ and the bottom triangle)
+bindings.setHandler('up', () => { if (viewer.isOpen) viewer.layout ? viewer.scrollStaff(-1) : viewer.prev(); });
 bindings.setHandler('nextPiece', () => { if (viewer.isOpen) viewer.nextPiece(); });
 bindings.setHandler('prevPiece', () => { if (viewer.isOpen) viewer.prevPiece(); });
 
@@ -131,20 +137,9 @@ window.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && !e.altKey && viewer.ann.on && ((e.shiftKey && e.key.toLowerCase() === 'z') || (!e.shiftKey && e.key.toLowerCase() === 'y'))) {
     e.preventDefault(); viewer.annotateRedo(); return;                      // redo: ⇧⌘Z (Mac) or Ctrl+Y / Ctrl+Shift+Z
   }
-  if (e.metaKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {   // ⌘→ / ⌘← = next / previous piece
-    e.preventDefault();                                                    // (also stops browser back/forward)
-    e.key === 'ArrowRight' ? viewer.nextPiece() : viewer.prevPiece();
-    return;
-  }
+  if (bindings.runKey(e)) { e.preventDefault(); return; }                  // the scrolling keys (arrows, Space, PageUp/Down, ⌘←/⌘→, [ ] ...) and any you taught it in Settings
   if (e.metaKey || e.ctrlKey || e.altKey) return;                          // leave browser shortcuts (⌘0, ⌘-, ⌘+...) alone
   switch (e.key) {
-    case 'ArrowRight': case 'PageDown': viewer.next(); break;
-    case 'ArrowDown': viewer.layout ? viewer.scrollStaff(1) : viewer.next(); break;       // (↓ and the bottom triangle bring the next staff up from below; ↑ and the top triangle bring the one before down from above)
-    case ' ': e.shiftKey ? viewer.prev() : viewer.next(); break;
-    case 'ArrowLeft': case 'PageUp': viewer.prev(); break;
-    case 'ArrowUp': viewer.layout ? viewer.scrollStaff(-1) : viewer.prev(); break;
-    case ']': viewer.nextPiece(); break;
-    case '[': viewer.prevPiece(); break;
     case '+': case '=': viewer.zoomBy(1 / 1.15); break;                    // + = one more line of music on screen
     case '-': case '_': viewer.zoomBy(1.15); break;                        // - = one line fewer
     case '0': viewer.fitWidth(); break;

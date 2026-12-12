@@ -1,10 +1,9 @@
 (function () {
 'use strict';
-const { ACTIONS, describeSignature, saveSettings } = MB;
+const { ACTIONS, describeSignature, describeKey, saveSettings } = MB;
 // Settings dialog: choose MIDI input devices, bind pedals/keys to page turns.
 
 
-const DEFAULT_MS = { staffScrollMs: 400, pageScrollMs: 250 };       // slide time per staff when nothing has been chosen
 
 class SettingsUI {
   constructor(dialog, midi, bindings) {
@@ -26,6 +25,168 @@ class SettingsUI {
 
   open() { this._open = { music: false, midi: false, speed: false }; this.render(); this.dialog.showModal(); }
   close() { this.dialog.close(); }
+
+  // The "New Scroller" / "Edit Scroller" dialog. A scroller says what a page turn does (turns n staves, or leaves
+  // n of them behind), and how the move looks (smooth, and how fast, or a jump). `existing` is the scroller being edited (none: a new one).
+  _scrollerDialog(existing) {
+    let dlg = document.getElementById('handler-dialog');
+    if (!dlg) {
+      dlg = el('dialog', { id: 'handler-dialog' });
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+      document.body.append(dlg);
+    }
+    const MAX = 12, h = existing ? { ...existing } : { kind: 'turns', n: 'all', smooth: true, ms: 250, name: '', desc: '' };    // (a fresh one: a turn moves them all)
+    dlg.replaceChildren();
+    dlg.append(el('h2', {}, existing ? 'Edit Scroller' : 'New Scroller'));
+    const stepper = (label, get, set, lo, hi, show = String) => {
+      const row = el('div', { class: 'ph-row' }), minus = el('button', { type: 'button', 'aria-label': 'Fewer' }, '−');
+      const val = el('span', { class: 'ph-val' }), plus = el('button', { type: 'button', 'aria-label': 'More' }, '+');
+      const draw = () => { val.textContent = show(get()); minus.disabled = get() <= lo(); plus.disabled = get() >= hi(); };
+      minus.addEventListener('click', () => { set(get() - 1); refresh(); });
+      plus.addEventListener('click', () => { set(get() + 1); refresh(); });
+      const step = el('span', { class: 'ph-step' });                         // the − and + sit close to the number they change
+      step.append(minus, val, plus);
+      row.append(el('span', { class: 'ph-label' }, label), step);
+      return { row, draw, tail: row };
+    };
+    // page turn: [turns|leaves] n staves (n runs from 1 up to MAX; for turns one step past MAX reads "all")
+    const ALL = MAX + 1;
+    const nS = stepper('Page turn', () => h.n === 'all' ? ALL : h.n, v => { h.n = v >= ALL ? 'all' : v; }, () => 1, () => h.kind === 'turns' ? ALL : MAX, v => v >= ALL ? 'all' : String(v));
+    const kind = el('select', { 'aria-label': 'Turns or leaves' });
+    for (const k of ['turns', 'leaves']) kind.append(el('option', { value: k }, k));
+    kind.value = h.kind;
+    kind.addEventListener('change', () => { h.kind = kind.value; h.n = h.kind === 'leaves' ? 1 : 'all'; refresh(); });   // leaves → 1 staff, turns → all
+    const unit = el('span', { class: 'ph-unit' });
+    nS.row.querySelector('.ph-label').after(kind);
+    nS.row.append(unit);
+    // 3. smooth
+    const smRow = el('label', { class: 'ph-check' }), sm = el('input', { type: 'checkbox' });
+    sm.checked = h.smooth;
+    sm.addEventListener('change', () => { h.smooth = sm.checked; refresh(); });
+    smRow.append(sm, el('span', {}, 'Smooth'));
+    // 4. speed
+    const spRow = el('div', { class: 'slider-row' }), sp = el('input', { type: 'range', id: 'ph-speed', min: '100', max: '1500', step: '50' }), spv = el('span', { class: 'slider-val muted' });
+    sp.value = String(h.ms);
+    sp.addEventListener('input', () => { h.ms = Number(sp.value); refresh(); });
+    spRow.append(el('label', { for: 'ph-speed' }, 'Speed:'), sp, spv);
+    const refresh = () => {
+      nS.draw();
+      unit.textContent = h.n === 1 ? 'staff' : 'staves';
+      spRow.hidden = !h.smooth;
+      spv.textContent = h.ms + 'ms / staff';
+    };
+    const cancel = el('button', { type: 'button' }, 'Cancel'), save = el('button', { type: 'button', class: 'primary' }, 'Save');
+    cancel.addEventListener('click', () => dlg.close());
+    save.addEventListener('click', () => {
+      const S = this.bindings.settings, L = MB.pageHandlers.ensure(S);
+      const rec = { id: existing?.id || MB.pageHandlers.newId(L, h.name), name: h.name.trim(), desc: h.desc.trim(), kind: h.kind, n: h.n, smooth: h.smooth, ms: h.ms };
+      const i = L.findIndex(x => x.id === rec.id);
+      if (i >= 0) L[i] = rec; else L.push(rec);
+      saveSettings(S);
+      dlg.close();
+      this.render();
+    });
+    const actions = el('div', { class: 'ph-actions' });
+    actions.append(cancel, save);
+    const head = el('div', { class: 'ph-head' });                              // "Scrolling" and its Smooth checkbox share a line
+    head.append(el('h3', {}, 'Scrolling'), smRow);
+    // name (one line) and optional description (a textarea that grows with its text, one line to start)
+    const nameIn = el('input', { type: 'text', id: 'ph-name', autocomplete: 'off', spellcheck: 'false', maxlength: '30' });
+    nameIn.value = h.name || '';
+    nameIn.addEventListener('input', () => { h.name = nameIn.value; save.disabled = !h.name.trim(); });
+    save.disabled = !(h.name || '').trim();                                    // a scroller needs a name
+    const descIn = el('textarea', { id: 'ph-desc', rows: '1', maxlength: String(MB.pageHandlers.DESC_MAX) });
+    descIn.value = h.desc || '';
+    const grow = () => { descIn.style.height = 'auto'; descIn.style.height = descIn.scrollHeight + 'px'; };
+    descIn.addEventListener('input', () => { h.desc = descIn.value; grow(); });
+    const nameRow = el('div', { class: 'ph-field ph-name' });
+    nameRow.append(el('label', { for: 'ph-name' }, 'Name:'), nameIn);
+    const descBox = el('details', { class: 'ph-desc' });                         // collapsed until wanted
+    descBox.append(el('summary', {}, 'Description (optional)'), descIn);
+    descBox.addEventListener('toggle', () => { if (descBox.open) { grow(); descIn.focus(); } });
+    dlg.append(nameRow, el('hr', { class: 'ph-rule' }), nS.row, head, spRow, descBox, actions);
+    refresh();
+    dlg.showModal();
+    if (h.desc) descBox.open = true;
+    dlg.onkeydown = e => {                                                      // Return saves (in the description box, where Return could mean a new line, Ctrl/⌘-Return does)
+      if (e.key !== 'Enter' || e.isComposing || e.target.tagName === 'BUTTON' || e.target.tagName === 'SELECT' || e.target.tagName === 'SUMMARY') return;
+      if (e.target === descIn && !(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      if (!save.disabled) save.click();
+    };
+    nameIn.focus();
+  }
+
+  // "Manage Scrollers": an expando listing every scroller with Edit and Delete, and New Scroller… at the bottom.
+  _manageScrollers() {
+    const S = this.bindings.settings, PH = MB.pageHandlers;
+    const box = el('details', { class: 'manage-scrollers' });
+    box.open = !!this._open.manage;
+    box.addEventListener('toggle', () => { this._open.manage = box.open; });
+    box.append(el('summary', {}, 'Manage Scrollers'), el('p', { class: 'sc-welcome muted' }, 'Welcome, Power User! Note that scroller definitions will sync to your other devices.'));
+    const L = PH.list(S);
+    for (const sc of L) {
+      const row = el('div', { class: 'sc-row' }), ed = el('button', { type: 'button' }, 'Edit'), del = el('button', { type: 'button', class: 'danger' }, 'Delete');
+      const text = el('span', { class: 'sc-text' });                              // name over its description, together about as tall as a button
+      text.append(el('span', { class: 'sc-name' }, sc.name));
+      if (sc.desc) text.append(el('span', { class: 'sc-desc muted' }, sc.desc));
+      row.append(text, ed, del);
+      const item = el('div', { class: 'sc-item' });
+      ed.addEventListener('click', () => this._scrollerDialog(sc));
+      del.disabled = L.length < 2;                                                // (one has to stay: the menus need something to offer)
+      del.addEventListener('click', () => this._confirmDelete(sc));
+      item.append(row);
+      box.append(item);
+    }
+    const nb = el('button', { type: 'button', class: 'new-handler' }, 'New Scroller…');
+    nb.addEventListener('click', () => this._scrollerDialog());
+    box.append(nb);
+    return box;
+  }
+
+  _confirmDelete(sc) {
+    let dlg = document.getElementById('confirm-scroller');
+    if (!dlg) { dlg = el('dialog', { id: 'confirm-scroller' }); document.body.append(dlg); }
+    dlg.replaceChildren();
+    const no = el('button', { type: 'button' }, 'Cancel'), yes = el('button', { type: 'button', class: 'danger' }, 'Delete');
+    const actions = el('div', { class: 'ph-actions' });
+    actions.append(no, yes);
+    dlg.append(el('h2', {}, 'Delete this scroller?'), el('p', {}, '“' + sc.name + '” will be gone for good. No take-backs!'), actions);
+    no.addEventListener('click', () => dlg.close());
+    yes.addEventListener('click', () => {
+      const S = this.bindings.settings, L = MB.pageHandlers.ensure(S), i = L.findIndex(x => x.id === sc.id);
+      if (i >= 0 && L.length > 1) L.splice(i, 1);
+      for (const k of ['handlerUD', 'handlerLR']) if (S[k] === sc.id) delete S[k];      // a menu that showed it falls back to its usual one
+      saveSettings(S);
+      dlg.close();
+      this.render();
+    });
+    dlg.showModal();
+    no.focus();
+  }
+
+  // A "?" button whose text (from `text()`) pops up at once beside it: on hover, keyboard focus or a tap (not the browser's slow title tooltip).
+  _helpTip(text) {
+    const btn = el('button', { type: 'button', class: 'help-q', 'aria-label': 'What this does' }, '?');
+    const tip = () => {
+      let t = this.dialog.querySelector('.mb-tip');
+      if (!t) { t = el('div', { class: 'mb-tip', role: 'tooltip' }); this.dialog.append(t); }
+      return t;
+    };
+    const show = () => {
+      const t = tip(); t.textContent = text(); t.hidden = false;
+      const r = btn.getBoundingClientRect(), w = Math.min(260, innerWidth - 16);
+      t.style.width = w + 'px';
+      t.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px';
+      t.style.top = (r.bottom + 6) + 'px';
+    };
+    const hide = () => { const t = this.dialog.querySelector('.mb-tip'); if (t) t.hidden = true; };
+    btn.addEventListener('mouseenter', show); btn.addEventListener('mouseleave', hide);
+    btn.addEventListener('focus', show); btn.addEventListener('blur', hide);
+    btn.addEventListener('click', e => { e.stopPropagation(); show(); });             // (a tap: touch screens have no hover)
+    this.dialog.addEventListener('click', hide);
+    return btn;
+  }
 
   _stopLearning() {
     this.learningAction = null;
@@ -55,7 +216,7 @@ class SettingsUI {
       body.append(d);
       return d;
     };
-    const music = section('music', 'Music'), mid = section('midi', 'MIDI');
+    const music = section('music', 'Music'), mid = section('midi', 'Scrolling controls');
 
     // --- Music (collapsible; everything here is kept on this device only) ---
     music.append(el('h3', {}, 'Opening'));
@@ -70,48 +231,46 @@ class SettingsUI {
     palBox.addEventListener('change', () => { this.bindings.settings.closePaletteOnOpen = palBox.checked; saveSettings(this.bindings.settings); });
     palRow.append(palBox, el('span', {}, 'Close the annotation palette'));
     music.append(palRow);
+    {
+      // staves on screen for a piece that has no zoom of its own yet; a zoom set on a piece (this session) overrides it
+      const S0 = this.bindings.settings, dRow = el('div', { class: 'appearance' }), step = el('span', { class: 'ph-step' });
+      const dm = el('button', { type: 'button', 'aria-label': 'Fewer' }, '−'), dp = el('button', { type: 'button', 'aria-label': 'More' }, '+'), dv = el('span', { class: 'ph-val' });
+      const draw = () => { const v = Math.min(12, Math.max(1, Math.floor(S0.defaultStaves) || 4)); dv.textContent = String(v); dm.disabled = v <= 1; dp.disabled = v >= 12; return v; };
+      const bump = d => { S0.defaultStaves = draw() + d; saveSettings(S0); draw(); };
+      dm.addEventListener('click', () => bump(-1)); dp.addEventListener('click', () => bump(1));
+      step.append(dm, dv, dp);
+      dRow.append(el('span', {}, 'Default staves on screen:'), step);
+      draw();
+      music.append(dRow);
+    }
     // --- Scrolling ---
     const S = this.bindings.settings;
     music.append(el('h3', {}, 'Scrolling'));
-    const ptRow = el('div', { class: 'appearance' }), ptSel = el('select', { id: 'set-pageturn' });
-    for (const [v, t] of [['one', 'Leaves one staff'], ['all', 'Turns all staves']]) ptSel.append(el('option', { value: v }, t));
-    ptSel.value = S.pageTurn === 'all' ? 'all' : 'one';
-    ptSel.addEventListener('change', () => { S.pageTurn = ptSel.value; saveSettings(S); });
-    ptRow.append(el('label', { for: 'set-pageturn' }, 'Page turn:'), ptSel);
-    music.append(ptRow);
-    const smRow = el('label', { class: 'row' }), smBox = el('input', { type: 'checkbox' });
-    smBox.checked = S.smoothScroll !== false;
-    smRow.append(smBox, el('span', {}, 'Smooth scroll (slide instead of jump)'));
-    music.append(smRow);
-    const speeds = el('details', { class: 'speeds' });                           // a collapsible subsection, closed to start with
-    speeds.open = !!this._open.speed;
-    speeds.addEventListener('toggle', () => { this._open.speed = speeds.open; });
-    speeds.append(el('summary', {}, 'Scroll speed'));
-    speeds.hidden = !smBox.checked;
-    smBox.addEventListener('change', () => { S.smoothScroll = smBox.checked; saveSettings(S); speeds.hidden = !smBox.checked; });
-    const slider = (key, label, unit = '') => {
-      const row = el('div', { class: 'slider-row' }), id = 'set-' + key;
-      const inp = el('input', { type: 'range', id, min: '100', max: '1500', step: '50' }), val = el('span', { class: 'slider-val muted' });
-      inp.value = String(S[key] || DEFAULT_MS[key]);
-      const show = () => { val.textContent = inp.value + 'ms' + unit; };
-      show();
-      inp.addEventListener('input', show);
-      inp.addEventListener('change', () => { S[key] = Number(inp.value); saveSettings(S); });
-      row.append(el('label', { for: id }, label), inp, val);
-      return [row];
-    };
-    speeds.append(el('p', { class: 'muted' }, 'How long each staff takes to slide in (lower is faster).'));
-    speeds.append(...slider('staffScrollMs', 'Single staff'));
-    speeds.append(...slider('pageScrollMs', 'Full page', ' / staff'));
-    music.append(speeds);
-    music.append(el('p', { class: 'muted' }, 'These settings, along with each piece\'s current zoom and place, apply to this device only.'));
+    {
+      // two controls, two page handlers: each decides how many staves a turn moves, and whether and how fast it slides
+      const PH = MB.pageHandlers;
+      for (const [key, id, label, dflt] of [['handlerUD', 'set-handler-ud', 'Up and down:', 'nibbles'], ['handlerLR', 'set-handler-lr', 'Left and right:', 'smooth']]) {
+        const row = el('div', { class: 'appearance' }), sel = el('select', { id });
+        for (const h of PH.list(this.bindings.settings)) sel.append(el('option', { value: h.id }, h.name));
+        sel.value = PH.pick(this.bindings.settings, this.bindings.settings[key], dflt).id;
+        sel.addEventListener('change', () => { this.bindings.settings[key] = sel.value; saveSettings(this.bindings.settings); });
+        row.append(el('label', { for: id }, label), sel);
+        music.append(row);
+      }
+    }
+    music.append(el('p', { class: 'muted sc-note' }, 'These settings, along with each piece\'s current zoom and place, apply to this device only.'));
+    music.append(this._manageScrollers());
 
     // --- Bindings ---
-    mid.append(el('h3', {}, 'Page-turn controls'));
-    mid.append(el('p', { class: 'muted' }, 'Press “Learn”, then press the pedal or key you want to use. A pedal counts as pressed when it goes past halfway down.'));
+    const hasMidi = this.midi.supported && !this.midi.error;
+    mid.append(el('p', { class: 'muted' }, hasMidi
+      ? 'Press “Learn”, then press the pedal or key you want to use. A pedal counts as pressed when it goes past halfway down. A key you teach it takes over from the standard one; remove it (×) and the standard one is back.'
+      : 'Press “Learn”, then press the key you want to use. A key you teach it takes over from the standard one; remove it (×) and the standard one is back.'));
 
-    for (const a of ACTIONS) {
-      const row = el('div', { class: 'binding' });
+    let bucket = null;                                                          // controls come in pairs (right/left, down/up, next/previous), each pair in a bucket
+    for (const [i, a] of ACTIONS.entries()) {
+      if (i % 2 === 0) { bucket = el('div', { class: 'bind-group' }); mid.append(bucket); }
+      const row = el('div', { class: 'binding', 'data-action': a.id });
       row.append(el('div', { class: 'binding-label' }, a.label));
       const chips = el('div', { class: 'chips' });
       for (const sig of this.bindings.bindingsFor(a.id)) {
@@ -121,12 +280,18 @@ class SettingsUI {
         chip.append(x);
         chips.append(chip);
       }
+      for (const sig of this.bindings.keysFor(a.id)) {                       // keys you taught it sit beside the pedals
+        const chip = el('span', { class: 'chip' }, 'Key ' + describeKey(sig));
+        const x = el('button', { class: 'chip-x', title: 'Forget this key', type: 'button' }, '×');
+        x.addEventListener('click', () => { this.bindings.removeKey(a.id, sig); this.render(); });
+        chip.append(x);
+        chips.append(chip);
+      }
       if (!chips.children.length) chips.append(el('span', { class: 'muted' }, 'none'));
       row.append(chips);
 
-      const learn = el('button', { type: 'button', class: 'learn' }, this.learningAction === a.id ? 'Press a pedal or key…' : 'Learn');
+      const learn = el('button', { type: 'button', class: 'learn' }, this.learningAction === a.id ? (hasMidi ? 'Press a pedal or key…' : 'Press a key…') : 'Learn');
       if (this.learningAction === a.id) learn.classList.add('active');
-      learn.disabled = !this.midi.supported || !!this.midi.error;
       learn.addEventListener('click', async () => {
         if (this.learningAction === a.id) { this._stopLearning(); this.render(); return; }
         this.learningAction = a.id;
@@ -134,6 +299,11 @@ class SettingsUI {
         const result = await this.bindings.learn(a.id);
         if (this.learningAction === a.id) this.learningAction = null;
         if (result !== null || this.dialog.open) this.render();
+        if (result?.already) {                                                  // that key already does this: say so for a moment
+          const msg = el('span', { class: 'bind-msg' }, result.already === 'default' ? 'That’s the default!' : 'That’s already set!');
+          this.dialog.querySelector(`.binding[data-action="${a.id}"] .chips`)?.replaceChildren(msg);
+          setTimeout(() => { if (msg.isConnected) this.render(); }, 2200);
+        }
       });
       row.append(learn);
       const help = el('button', { type: 'button', class: 'help', title: a.hint, 'aria-label': 'Keyboard: ' + a.hint });
@@ -141,7 +311,9 @@ class SettingsUI {
       const hint = el('div', { class: 'binding-hint muted', hidden: '' }, 'Keyboard: ' + a.hint);
       help.addEventListener('click', () => { hint.hidden = !hint.hidden; });                 // tooltips don't show on touch screens
       row.append(help);
-      mid.append(row, hint);
+      const item = el('div', { class: 'bind-item' });                           // the row and its hint stay together, above the line between the pair
+      item.append(row, hint);
+      bucket.append(item);
     }
 
     const adv = el('label', { class: 'row' });
@@ -151,16 +323,14 @@ class SettingsUI {
       this.bindings.settings.autoAdvance = advBox.checked;
       saveSettings(this.bindings.settings);
     });
-    adv.append(advBox, el('span', {}, 'Two page turns past end of a piece advances to next piece'));
+    adv.append(advBox, el('span', {}, 'Two attempts to scroll past the last staff advances to next piece'));
     mid.append(adv);
 
-    // --- MIDI devices ---
-    const h1 = el('h3', {}, 'MIDI input');
-    mid.append(h1);
+    if (!hasMidi) return;                                                       // no MIDI here: no device list or monitor to show
 
-    if (!this.midi.supported || this.midi.error) {
-      mid.append(el('p', { class: 'warn' }, this.midi.error || 'Web MIDI is not available in this browser.'));
-    } else {
+    // --- MIDI devices ---
+    mid.append(el('h3', {}, 'MIDI input'));
+    {
       const devices = this.midi.deviceList();
       if (!devices.length) {
         mid.append(el('p', { class: 'muted' }, 'No MIDI devices found. Connect your keyboard or pedal and it will appear here.'));

@@ -9,13 +9,26 @@
 const KEY = 'music-book.settings.v1';
 
 const ACTIONS = [
-  { id: 'next', label: 'Next page', hint: '→ ↓ Space PageDown, or tap the right side of the page' },
-  { id: 'prev', label: 'Previous page', hint: '← ↑ PageUp, or tap the left side of the page' },
+  { id: 'next', label: 'Scroll right', hint: '→, Space or PageDown, or tap the right side of the page' },          // (ids stay next/prev/down/up so saved pedal bindings keep working)
+  { id: 'prev', label: 'Scroll left', hint: '←, Shift+Space or PageUp, or tap the left side of the page' },
+  { id: 'down', label: 'Scroll down', hint: '↓, or tap the bottom of the page' },
+  { id: 'up', label: 'Scroll up', hint: '↑, or tap the top of the page' },
   { id: 'nextPiece', label: 'Next piece in folder', hint: '] or ⌘→' },
   { id: 'prevPiece', label: 'Previous piece in folder', hint: '[ or ⌘←' },
 ];
 
+// The keys that do each action unless a key you taught the app (Learn) says otherwise. Modifiers must match exactly; `shift` only matters where listed.
+const STANDARD_KEYS = {
+  next: [{ key: 'ArrowRight' }, { key: ' ', shift: false }, { key: 'PageDown' }],
+  prev: [{ key: 'ArrowLeft' }, { key: ' ', shift: true }, { key: 'PageUp' }],
+  down: [{ key: 'ArrowDown' }],
+  up: [{ key: 'ArrowUp' }],
+  nextPiece: [{ key: ']' }, { key: 'ArrowRight', meta: true }],
+  prevPiece: [{ key: '[' }, { key: 'ArrowLeft', meta: true }],
+};
+
 const DEFAULTS = {
+  keyBindings: {},                         // keys you taught it, by action: [{ type: 'key', key, shift?, ctrl?, alt?, meta? }]
   hideExtras: false,                       // hide page headers/footers (page numbers, copyright lines...)
   closePaletteOnOpen: false,               // whether opening a piece closes the annotation palette (this device only)
   resumePosition: false,                   // opening a piece goes back to where you left it, not page 1 (this device only)
@@ -24,6 +37,8 @@ const DEFAULTS = {
   midiBindings: {
     next: [{ type: 'cc', number: 67 }],    // soft pedal
     prev: [{ type: 'cc', number: 66 }],    // sostenuto pedal
+    down: [],                              // unbound until you Learn them
+    up: [],
     nextPiece: [],                         // unbound until you Learn them
     prevPiece: [],
   },
@@ -31,14 +46,14 @@ const DEFAULTS = {
 
 // Settings that are kept in step across devices (the MIDI input choice is left out: device ids differ from one device to the next).
 // `u` is the time of the last change to any of them.
-const proj = s => JSON.stringify([!!s.autoAdvance, !!s.hideExtras, s.midiBindings]);
+const proj = s => JSON.stringify([!!s.autoAdvance, !!s.hideExtras, s.midiBindings, s.scrollers || null, s.keyBindings || {}]);
 let lastProj = '';
 
 function loadSettings() {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (raw) {
-      const s = { ...DEFAULTS, ...raw, midiBindings: { ...DEFAULTS.midiBindings, ...(raw.midiBindings || {}) } };
+      const s = { ...DEFAULTS, ...raw, midiBindings: { ...DEFAULTS.midiBindings, ...(raw.midiBindings || {}) }, keyBindings: { ...(raw.keyBindings || {}) } };
       // bindings still at the old defaults (sustain = next, soft = previous) move to the new ones; anything you changed is kept
       const only = (a, n) => Array.isArray(a) && a.length === 1 && a[0].type === 'cc' && a[0].number === n;
       if (only(raw.midiBindings?.next, 64) && only(raw.midiBindings?.prev, 67)) { s.midiBindings.next = DEFAULTS.midiBindings.next; s.midiBindings.prev = DEFAULTS.midiBindings.prev; }
@@ -60,6 +75,21 @@ function saveSettings(s, fromSync = false) {
 
 const same = (a, b) => a.type === b.type && a.number === b.number;
 
+// A key press as a binding signature. Shift counts only where it isn't already part of the character (arrows, Space, function keys...).
+const MODS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Dead', 'AltGraph']);
+function keySig(e) {
+  const sig = { type: 'key', key: e.key.length === 1 ? e.key.toLowerCase() : e.key };
+  if (e.shiftKey && (e.key.length > 1 || e.key === ' ')) sig.shift = true;
+  if (e.ctrlKey) sig.ctrl = true;
+  if (e.altKey) sig.alt = true;
+  if (e.metaKey) sig.meta = true;
+  return sig;
+}
+const sameKey = (a, b) => a.key === b.key && !!a.shift === !!b.shift && !!a.ctrl === !!b.ctrl && !!a.alt === !!b.alt && !!a.meta === !!b.meta;
+const matchStandard = (std, sig) => std.key === sig.key && !!std.ctrl === !!sig.ctrl && !!std.alt === !!sig.alt && !!std.meta === !!sig.meta && (std.shift === undefined || !!std.shift === !!sig.shift);
+const KEY_NAMES = { ArrowRight: '→', ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', ' ': 'Space', Enter: 'Return', Backspace: '⌫', Delete: '⌦' };
+const describeKey = s => (s.ctrl ? '⌃' : '') + (s.alt ? '⌥' : '') + (s.shift ? '⇧' : '') + (s.meta ? '⌘' : '') + (KEY_NAMES[s.key] || (s.key.length === 1 ? s.key.toUpperCase() : s.key));
+
 class Bindings {
   constructor(midi, settings) {
     this.midi = midi;
@@ -76,6 +106,34 @@ class Bindings {
   onMonitor(fn) { this.monitorListeners.add(fn); return () => this.monitorListeners.delete(fn); }
 
   bindingsFor(action) { return this.settings.midiBindings[action] || []; }
+  keysFor(action) { return (this.settings.keyBindings && this.settings.keyBindings[action]) || []; }
+
+  // A key you taught the app belongs to one action only, and beats the standard key for it (forget it and the standard one is back).
+  addKey(action, sig) {
+    const kb = this.settings.keyBindings = this.settings.keyBindings || {};
+    for (const a of Object.keys(kb)) kb[a] = kb[a].filter(s => !sameKey(s, sig));
+    (kb[action] = kb[action] || []).push(sig);
+    saveSettings(this.settings);
+  }
+  removeKey(action, sig) {
+    const kb = this.settings.keyBindings = this.settings.keyBindings || {};
+    kb[action] = (kb[action] || []).filter(s => !sameKey(s, sig));
+    saveSettings(this.settings);
+  }
+  // Which action a key press does: a learned key first, then the standard keys. null: not one of ours.
+  actionForKey(e) {
+    if (!e.key || MODS.has(e.key)) return null;
+    const sig = keySig(e), kb = this.settings.keyBindings || {};
+    for (const a of ACTIONS) if ((kb[a.id] || []).some(s => sameKey(s, sig))) return a.id;
+    for (const a of ACTIONS) if ((STANDARD_KEYS[a.id] || []).some(s => matchStandard(s, sig))) return a.id;
+    return null;
+  }
+  runKey(e) {
+    const a = this.actionForKey(e);
+    if (!a) return false;
+    this.handlers.get(a)?.();
+    return true;
+  }
 
   add(action, sig) {
     const list = this.settings.midiBindings[action] = this.settings.midiBindings[action] || [];
@@ -99,13 +157,30 @@ class Bindings {
   }
 
   // Wait for the next pedal press / key press and bind it to `action`.
+  // Works without MIDI too: the next key press (other than Esc, which cancels) is taught instead.
   learn(action) {
     this.cancelLearn();
-    return new Promise(resolve => { this.learning = { action, resolve }; });
+    return new Promise(resolve => {
+      const onKey = e => {
+        if (MODS.has(e.key)) return;                                  // (wait for the key itself)
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (e.key === 'Escape') { this.cancelLearn(); return; }
+        this.learning.stop(); this.learning = null;
+        const sig = keySig(e);
+        if (this.actionForKey(e) === action) {                         // this key already does it: nothing to add
+          resolve({ ...sig, already: this.keysFor(action).some(s => sameKey(s, sig)) ? 'set' : 'default' });
+          return;
+        }
+        this.addKey(action, sig);
+        resolve(sig);
+      };
+      window.addEventListener('keydown', onKey, true);
+      this.learning = { action, resolve, stop: () => window.removeEventListener('keydown', onKey, true) };
+    });
   }
 
   cancelLearn() {
-    if (this.learning) { this.learning.resolve(null); this.learning = null; }
+    if (this.learning) { this.learning.stop?.(); this.learning.resolve(null); this.learning = null; }
   }
 
   // A press is: CC crossing up through 64, a note-on, or a program change.
@@ -127,7 +202,8 @@ class Bindings {
     if (!press) return;
 
     if (this.learning) {
-      const { action, resolve } = this.learning;
+      const { action, resolve, stop } = this.learning;
+      stop?.();
       this.learning = null;
       this.add(action, m);
       resolve({ type: m.type, number: m.number });
@@ -142,6 +218,7 @@ class Bindings {
   }
 }
 MB.ACTIONS = ACTIONS;
+MB.describeKey = describeKey;
 MB.loadSettings = loadSettings;
 MB.saveSettings = saveSettings;
 MB.Bindings = Bindings;
