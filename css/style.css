@@ -549,3 +549,13 @@ dialog#handler-dialog::backdrop { background: rgba(0,0,0,.5); }
 .bind-group .binding-hint { margin: -2px 0 8px; }
 
 .bind-msg { color: #ffb454; font-size: 14px; }
+
+.set-sec:not([open]) .sum-extra { display: none; }
+.sum-extra { display: inline-flex; align-items: center; vertical-align: middle; margin-left: 12px; font-weight: 400; }
+.sum-extra select { font: inherit; font-size: 14px; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; }
+.appearance.wrap { flex-wrap: wrap; row-gap: 4px; }
+.appearance > .row { margin: 0 0 0 14px; }
+
+.opening { margin-top: 12px; }
+.bind-group .sc-pick { margin: 0; padding: 8px 0 6px; border-top: 1px solid var(--line); }
+.bind-group .sc-pick label { width: 110px; font-weight: 600; }

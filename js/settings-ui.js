@@ -216,21 +216,23 @@ class SettingsUI {
       body.append(d);
       return d;
     };
-    const music = section('music', 'Music'), mid = section('midi', 'Scrolling controls');
+    const music = el('div', { class: 'opening' });                              // always showing: how a piece opens
+    music.append(el('h3', {}, 'Display'));
+    body.append(music);
+    const mid = section('midi', 'Scrolling');
 
-    // --- Music (collapsible; everything here is kept on this device only) ---
-    music.append(el('h3', {}, 'Opening'));
     const posRow = el('div', { class: 'appearance' }), posSel = el('select', { id: 'set-resume' });
     for (const [v, t] of [['first', 'On the first page'], ['remember', 'Where I left off']]) posSel.append(el('option', { value: v }, t));
     posSel.value = this.bindings.settings.resumePosition ? 'remember' : 'first';
     posSel.addEventListener('change', () => { this.bindings.settings.resumePosition = posSel.value === 'remember'; saveSettings(this.bindings.settings); });
-    posRow.append(el('label', { for: 'set-resume' }, 'Start:'), posSel);
-    music.append(posRow);
+    posRow.classList.add('wrap');
+    posRow.append(el('label', { for: 'set-resume' }, 'Start:'), posSel, el('span', {}, 'and'));
     const palRow = el('label', { class: 'row' }), palBox = el('input', { type: 'checkbox' });
     palBox.checked = !!this.bindings.settings.closePaletteOnOpen;
     palBox.addEventListener('change', () => { this.bindings.settings.closePaletteOnOpen = palBox.checked; saveSettings(this.bindings.settings); });
     palRow.append(palBox, el('span', {}, 'Close the annotation palette'));
-    music.append(palRow);
+    posRow.append(palRow);                                                     // (on the same line as Start, wrapping on a narrow screen)
+    music.append(posRow);
     {
       // staves on screen for a piece that has no zoom of its own yet; a zoom set on a piece (this session) overrides it
       const S0 = this.bindings.settings, dRow = el('div', { class: 'appearance' }), step = el('span', { class: 'ph-step' });
@@ -243,30 +245,32 @@ class SettingsUI {
       draw();
       music.append(dRow);
     }
-    // --- Scrolling ---
-    const S = this.bindings.settings;
-    music.append(el('h3', {}, 'Scrolling'));
-    {
-      // two controls, two page handlers: each decides how many staves a turn moves, and whether and how fast it slides
-      const PH = MB.pageHandlers;
-      for (const [key, id, label, dflt] of [['handlerUD', 'set-handler-ud', 'Up and down:', 'nibbles'], ['handlerLR', 'set-handler-lr', 'Left and right:', 'smooth']]) {
-        const row = el('div', { class: 'appearance' }), sel = el('select', { id });
-        for (const h of PH.list(this.bindings.settings)) sel.append(el('option', { value: h.id }, h.name));
-        sel.value = PH.pick(this.bindings.settings, this.bindings.settings[key], dflt).id;
-        sel.addEventListener('change', () => { this.bindings.settings[key] = sel.value; saveSettings(this.bindings.settings); });
-        row.append(el('label', { for: id }, label), sel);
-        music.append(row);
-      }
-    }
     music.append(el('p', { class: 'muted sc-note' }, 'These settings, along with each piece\'s current zoom and place, apply to this device only.'));
-    music.append(this._manageScrollers());
 
     // --- Bindings ---
     const hasMidi = this.midi.supported && !this.midi.error;
+    if (MB.Sync?.signedIn) {                                                    // with sync on, these controls can be shared by all devices or private to this one
+      // the menu rides on the section's title line, and shows only while the section is open
+      const extra = el('span', { class: 'sum-extra' }), sel = el('select', { id: 'set-controls-mode', 'aria-label': 'Which collection of controls this device uses' });
+      for (const [v, t] of [['sync', 'Shared'], ['device', 'Device only']]) sel.append(el('option', { value: v }, t));
+      sel.value = this.bindings.deviceOnly ? 'device' : 'sync';
+      sel.addEventListener('change', () => { this.bindings.setControlsMode(sel.value); this.render(); });
+      extra.append(sel, this._helpTip(() => 'Shared controls are synchronized across all your devices. Device-only controls are kept on this device alone.'));
+      mid.querySelector('summary').append(extra);
+    }
     mid.append(el('p', { class: 'muted' }, hasMidi
       ? 'Press “Learn”, then press the pedal or key you want to use. A pedal counts as pressed when it goes past halfway down. A key you teach it takes over from the standard one; remove it (×) and the standard one is back.'
       : 'Press “Learn”, then press the key you want to use. A key you teach it takes over from the standard one; remove it (×) and the standard one is back.'));
 
+    // the scroller each pair of controls uses: the left/right pair and the up/down pair each pick one
+    const scrollerRow = (key, id, dflt) => {
+      const PH = MB.pageHandlers, row = el('div', { class: 'appearance sc-pick' }), sel = el('select', { id });
+      for (const h of PH.list(this.bindings.settings)) sel.append(el('option', { value: h.id }, h.name));
+      sel.value = PH.pick(this.bindings.settings, this.bindings.settings[key], dflt).id;
+      sel.addEventListener('change', () => { this.bindings.settings[key] = sel.value; saveSettings(this.bindings.settings); });
+      row.append(el('label', { for: id }, 'Scroller:'), sel);
+      return row;
+    };
     let bucket = null;                                                          // controls come in pairs (right/left, down/up, next/previous), each pair in a bucket
     for (const [i, a] of ACTIONS.entries()) {
       if (i % 2 === 0) { bucket = el('div', { class: 'bind-group' }); mid.append(bucket); }
@@ -314,6 +318,8 @@ class SettingsUI {
       const item = el('div', { class: 'bind-item' });                           // the row and its hint stay together, above the line between the pair
       item.append(row, hint);
       bucket.append(item);
+      if (i === 1) bucket.append(scrollerRow('handlerLR', 'set-handler-lr', 'smooth'));         // (right/left)
+      if (i === 3) bucket.append(scrollerRow('handlerUD', 'set-handler-ud', 'nibbles'));        // (down/up)
     }
 
     const adv = el('label', { class: 'row' });
@@ -325,6 +331,7 @@ class SettingsUI {
     });
     adv.append(advBox, el('span', {}, 'Two attempts to scroll past the last staff advances to next piece'));
     mid.append(adv);
+    mid.append(this._manageScrollers());
 
     if (!hasMidi) return;                                                       // no MIDI here: no device list or monitor to show
 

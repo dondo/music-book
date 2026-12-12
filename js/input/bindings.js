@@ -101,29 +101,42 @@ class Bindings {
     midi.onMessage(m => this._onMidi(m));
   }
 
+  // The collection of pedal and key controls this device uses: the synchronized one (kept in step across devices), or, when you chose "Device-only controls"
+  // (Settings, only offered while sync is on), a private one kept on this device.
+  get deviceOnly() { return this.settings.controlsMode === 'device' && !!MB.Sync?.signedIn; }
+  get store() {
+    if (!this.deviceOnly) return this.settings;
+    const d = this.settings.deviceControls = this.settings.deviceControls || { midiBindings: structuredClone(this.settings.midiBindings), keyBindings: structuredClone(this.settings.keyBindings || {}) };   // (starts as a copy of the synchronized ones)
+    return d;
+  }
+  setControlsMode(mode) {
+    this.settings.controlsMode = mode === 'device' ? 'device' : 'sync';
+    saveSettings(this.settings);
+  }
+
   setHandler(action, fn) { this.handlers.set(action, fn); }
   clearHandlers() { this.handlers.clear(); }
   onMonitor(fn) { this.monitorListeners.add(fn); return () => this.monitorListeners.delete(fn); }
 
-  bindingsFor(action) { return this.settings.midiBindings[action] || []; }
-  keysFor(action) { return (this.settings.keyBindings && this.settings.keyBindings[action]) || []; }
+  bindingsFor(action) { return this.store.midiBindings[action] || []; }
+  keysFor(action) { return (this.store.keyBindings && this.store.keyBindings[action]) || []; }
 
   // A key you taught the app belongs to one action only, and beats the standard key for it (forget it and the standard one is back).
   addKey(action, sig) {
-    const kb = this.settings.keyBindings = this.settings.keyBindings || {};
+    const kb = this.store.keyBindings = this.store.keyBindings || {};
     for (const a of Object.keys(kb)) kb[a] = kb[a].filter(s => !sameKey(s, sig));
     (kb[action] = kb[action] || []).push(sig);
     saveSettings(this.settings);
   }
   removeKey(action, sig) {
-    const kb = this.settings.keyBindings = this.settings.keyBindings || {};
+    const kb = this.store.keyBindings = this.store.keyBindings || {};
     kb[action] = (kb[action] || []).filter(s => !sameKey(s, sig));
     saveSettings(this.settings);
   }
   // Which action a key press does: a learned key first, then the standard keys. null: not one of ours.
   actionForKey(e) {
     if (!e.key || MODS.has(e.key)) return null;
-    const sig = keySig(e), kb = this.settings.keyBindings || {};
+    const sig = keySig(e), kb = this.store.keyBindings || {};
     for (const a of ACTIONS) if ((kb[a.id] || []).some(s => sameKey(s, sig))) return a.id;
     for (const a of ACTIONS) if ((STANDARD_KEYS[a.id] || []).some(s => matchStandard(s, sig))) return a.id;
     return null;
@@ -136,17 +149,17 @@ class Bindings {
   }
 
   add(action, sig) {
-    const list = this.settings.midiBindings[action] = this.settings.midiBindings[action] || [];
+    const list = this.store.midiBindings[action] = this.store.midiBindings[action] || [];
     // a signature belongs to one action only
-    for (const a of Object.keys(this.settings.midiBindings)) {
-      this.settings.midiBindings[a] = this.settings.midiBindings[a].filter(s => !same(s, sig));
+    for (const a of Object.keys(this.store.midiBindings)) {
+      this.store.midiBindings[a] = this.store.midiBindings[a].filter(s => !same(s, sig));
     }
-    this.settings.midiBindings[action].push({ type: sig.type, number: sig.number });
+    this.store.midiBindings[action].push({ type: sig.type, number: sig.number });
     saveSettings(this.settings);
   }
 
   remove(action, sig) {
-    this.settings.midiBindings[action] = this.bindingsFor(action).filter(s => !same(s, sig));
+    this.store.midiBindings[action] = this.bindingsFor(action).filter(s => !same(s, sig));
     saveSettings(this.settings);
   }
 
