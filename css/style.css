@@ -477,7 +477,7 @@ dialog#ask-dialog { width: min(420px, 92vw); }
 
 /* the middle of the screen hides the buttons (and shows them again); the pencil's toolbar stays while annotating */
 #viewer.no-buttons .viewer-settings, #viewer.no-buttons .viewer-menu, #viewer.no-buttons .close,
-#viewer.no-buttons .piece-prev, #viewer.no-buttons .piece-next, #viewer.no-buttons:not(.annotating) .ann-bar { display: none; }
+#viewer.no-buttons:not(.annotating) .ann-bar { display: none; }          /* (the previous/next piece buttons stay) */
 
 /* debugging only (MUSIC_BOOK_DEBUG_ZONES in local.js): the tap zones */
 .zones-debug { position: absolute; pointer-events: none; z-index: 1; }
@@ -498,7 +498,7 @@ dialog#confirm-scroller { background: var(--panel); color: var(--text); border: 
 dialog#confirm-scroller::backdrop { background: rgba(0,0,0,.5); }
 #confirm-scroller h2 { margin: 0 0 10px; font-size: 18px; }
 .ph-actions { gap: 8px; }
-dialog#handler-dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; width: min(460px, calc(100vw - 24px)); }
+dialog#handler-dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; width: min(520px, calc(100vw - 24px)); }
 dialog#handler-dialog::backdrop { background: rgba(0,0,0,.5); }
 #handler-dialog h2 { margin: 0 0 12px; font-size: 18px; }
 .ph-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
@@ -559,3 +559,11 @@ dialog#handler-dialog::backdrop { background: rgba(0,0,0,.5); }
 .opening { margin-top: 12px; }
 .bind-group .sc-pick { margin: 0; padding: 8px 0 6px; border-top: 1px solid var(--line); }
 .bind-group .sc-pick label { width: 110px; font-weight: 600; }
+/* the Page turn line holds a label, two menus, a stepper and a unit: let it wrap on a narrow screen instead of squashing the label */
+#handler-dialog .ph-row { flex-wrap: wrap; gap: 6px 8px; }
+#handler-dialog .ph-label, #handler-dialog .ph-unit { flex: none; white-space: nowrap; }
+/* the stepper's − and + are small and hug the number; the menus and words around it keep their usual distance */
+#handler-dialog .ph-step { gap: 0; }
+#handler-dialog .ph-step button { width: 26px; height: 26px; font-size: 15px; line-height: 1; }
+#handler-dialog .ph-step .ph-val { min-width: 1.4em; }
+#handler-dialog .ph-step { margin: 0 6px; }                                   /* a little room outside the − and + */

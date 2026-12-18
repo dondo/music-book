@@ -35,15 +35,27 @@ class SettingsUI {
       dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
       document.body.append(dlg);
     }
-    const MAX = 12, h = existing ? { ...existing } : { kind: 'turns', n: 'all', smooth: true, ms: 250, name: '', desc: '' };    // (a fresh one: a turn moves them all)
+    const MAX = 12, h = existing ? { ...existing } : { kind: 'turns', n: 'all', smooth: true, ms: 250, axis: 'v', name: '', desc: '' };    // (a fresh one: a turn moves them all)
     dlg.replaceChildren();
     dlg.append(el('h2', {}, existing ? 'Edit Scroller' : 'New Scroller'));
     const stepper = (label, get, set, lo, hi, show = String) => {
       const row = el('div', { class: 'ph-row' }), minus = el('button', { type: 'button', 'aria-label': 'Fewer' }, '−');
       const val = el('span', { class: 'ph-val' }), plus = el('button', { type: 'button', 'aria-label': 'More' }, '+');
       const draw = () => { val.textContent = show(get()); minus.disabled = get() <= lo(); plus.disabled = get() >= hi(); };
-      minus.addEventListener('click', () => { set(get() - 1); refresh(); });
-      plus.addEventListener('click', () => { set(get() + 1); refresh(); });
+      // one step on press; hold it down and, after a brief pause, it counts briskly. (A keyboard activation arrives as a click with no pointer.)
+      const hold = (btn, dir) => {
+        let t1 = 0, t2 = 0;
+        const step = () => { if (btn.disabled) return stop(); set(get() + dir); refresh(); };
+        const stop = () => { clearTimeout(t1); clearInterval(t2); t1 = t2 = 0; };
+        btn.addEventListener('pointerdown', e => {
+          if (e.button !== 0 || btn.disabled) return;
+          step(); stop(); t1 = setTimeout(() => { t2 = setInterval(step, 70); }, 450);
+        });
+        for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'blur']) btn.addEventListener(ev, stop);
+        btn.addEventListener('contextmenu', e => e.preventDefault());
+        btn.addEventListener('click', e => { if (e.detail === 0) step(); });
+      };
+      hold(minus, -1); hold(plus, 1);
       const step = el('span', { class: 'ph-step' });                         // the − and + sit close to the number they change
       step.append(minus, val, plus);
       row.append(el('span', { class: 'ph-label' }, label), step);
@@ -58,7 +70,16 @@ class SettingsUI {
     kind.addEventListener('change', () => { h.kind = kind.value; h.n = h.kind === 'leaves' ? 1 : 'all'; refresh(); });   // leaves → 1 staff, turns → all
     const unit = el('span', { class: 'ph-unit' });
     nS.row.querySelector('.ph-label').after(kind);
-    nS.row.append(unit);
+    const axis = el('select', { 'aria-label': 'Scroll vertically or horizontally' });          // which way the music slides (vertical unless asked)
+    for (const [v, t] of [['v', 'vertically'], ['h', 'horizontally']]) axis.append(el('option', { value: v }, t));
+    axis.value = h.axis === 'h' ? 'h' : 'v';
+    // Horizontal pushes whole screens, so the stepper reads "all" there; the vertical choice is remembered (h.vk / h.vn) and comes back with "vertically"
+    axis.addEventListener('change', () => {
+      if (axis.value === 'h' && h.axis !== 'h') { h.vk = h.kind; h.vn = h.n; h.kind = 'turns'; h.n = 'all'; }
+      else if (axis.value !== 'h' && h.axis === 'h') { h.kind = h.vk || 'turns'; h.n = h.vn ?? 'all'; delete h.vk; delete h.vn; }
+      h.axis = axis.value; kind.value = h.kind; refresh();
+    });
+    nS.row.append(unit, axis);
     // 3. smooth
     const smRow = el('label', { class: 'ph-check' }), sm = el('input', { type: 'checkbox' });
     sm.checked = h.smooth;
@@ -71,6 +92,8 @@ class SettingsUI {
     spRow.append(el('label', { for: 'ph-speed' }, 'Speed:'), sp, spv);
     const refresh = () => {
       nS.draw();
+      const side = h.axis === 'h';
+      kind.disabled = side; for (const b of nS.row.querySelectorAll('.ph-step button')) if (side) b.disabled = true;
       unit.textContent = h.n === 1 ? 'staff' : 'staves';
       spRow.hidden = !h.smooth;
       spv.textContent = h.ms + 'ms / staff';
@@ -79,7 +102,8 @@ class SettingsUI {
     cancel.addEventListener('click', () => dlg.close());
     save.addEventListener('click', () => {
       const S = this.bindings.settings, L = MB.pageHandlers.ensure(S);
-      const rec = { id: existing?.id || MB.pageHandlers.newId(L, h.name), name: h.name.trim(), desc: h.desc.trim(), kind: h.kind, n: h.n, smooth: h.smooth, ms: h.ms };
+      const rec = { id: existing?.id || MB.pageHandlers.newId(L, h.name), name: h.name.trim(), desc: h.desc.trim(), kind: h.kind, n: h.n, axis: h.axis === 'h' ? 'h' : 'v', smooth: h.smooth, ms: h.ms };
+      if (rec.axis === 'h') { rec.vk = h.vk || 'turns'; rec.vn = h.vn ?? 'all'; }                 // what "vertically" goes back to
       const i = L.findIndex(x => x.id === rec.id);
       if (i >= 0) L[i] = rec; else L.push(rec);
       saveSettings(S);

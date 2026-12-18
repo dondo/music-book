@@ -131,7 +131,7 @@ class Viewer {
     this._zones.innerHTML = g;
   }
 
-  // The middle of the screen shows or hides the buttons (settings, close, previous/next piece, the pencil). Kept for all pieces, on this device.
+  // The middle of the screen shows or hides the buttons (settings, close, the pencil; the previous/next piece buttons always stay). Kept for all pieces, on this device.
   toggleButtons(show) {
     const hide = show === undefined ? !this.root.classList.contains('no-buttons') : !show;
     this.root.classList.toggle('no-buttons', hide);
@@ -338,7 +338,7 @@ class Viewer {
   // whether it slides, and how fast.
   _handler(which, N = this.n) {
     const h = this.getOptions?.().handlers?.[which];
-    return h ? { adv: MB.pageHandlers.advance(h, N, this.getOptions?.().defaultStaves || 4), smooth: h.smooth, ms: h.ms } : null;
+    return h ? { adv: MB.pageHandlers.advance(h, N, this.getOptions?.().defaultStaves || 4), smooth: h.smooth, ms: h.ms, axis: h.axis === 'h' ? 'h' : 'v' } : null;
   }
 
   // While a slide plays, draw the screen the next scroll will need, so it is ready the moment this slide ends.
@@ -551,7 +551,7 @@ class Viewer {
     const d = Math.abs(t2 - old.t), dir = t2 > old.t ? 1 : -1;
     const from = dir > 0 ? old.t : t2;                      // the groups that are only in the picture that is going away / coming in
     const m = this.groups.slice(from, from + Math.min(d, this.n)).reduce((a, g) => a + g.ks.length, 0);
-    return { dir, view: old.view, geom: old.geom, m, full: d >= this.n, page, d, ms: H?.ms };
+    return { dir, view: old.view, geom: old.geom, m, full: d >= this.n, page, d, ms: H?.ms, axis: H?.axis };
   }
 
   // Milliseconds per staff for this slide: its scroller's speed (a debugging override in local.js wins).
@@ -575,6 +575,7 @@ class Viewer {
   // Slide from the old picture to the new one: both are the same music, the new one shifted by one staff (and its header/footer), so
   // moving the two together by that height shows one continuous strip scrolling past a fixed window.
   _slideIn(view, sl) {
+    if (sl.axis === 'h') return this._slideSideways(view, sl);
     const dpr = window.devicePixelRatio || 1;
     const old = sl.view;
     const h = c => c.height / dpr;
@@ -600,6 +601,33 @@ class Viewer {
       anims.push(ann.hint.animate(fromTo(-end, 0), opt));
       ann.layer.style.clipPath = clip;
       if (ann.nudgers && !ann.nudgers.hidden) anims.push(ann.nudgers.animate(fromTo(-end, 0), opt));
+    }
+    return new Promise(resolve => {
+      this._slide = { anims, old, view, resolve };
+      anims[1].onfinish = () => { if (this._slide?.anims === anims) this._finishSlide(); };
+    });
+  }
+
+  // A horizontal scroller: the old screen is pushed out to one side while the new one comes in from the other (forward: out to the left).
+  _slideSideways(view, sl) {
+    const old = sl.view;
+    old.style.gridArea = view.style.gridArea = '1 / 1';
+    this.stage.insertBefore(old, view);
+    const ro = old.getBoundingClientRect(), rn = view.getBoundingClientRect(), rs = this.stage.getBoundingClientRect();
+    const W = rs.width;
+    if (!(W > 0)) { old.remove(); view.style.gridArea = ''; return null; }
+    this.stage.style.clipPath = `inset(0 0 0 0)`;                         // (the stage's own edges are the window)
+    const more = this._q.length > 0, chained = this._chain;
+    this._chain = more;
+    const easing = chained ? (more ? 'linear' : 'cubic-bezier(.25, .25, .5, 1)') : (more ? 'cubic-bezier(.5, 0, .75, .75)' : 'cubic-bezier(.45, 0, .55, 1)');
+    const opt = { duration: this._slideMs(sl) * (sl.d || 1), easing, fill: 'both' };
+    const fromTo = (a0, a1) => [{ transform: `translateX(${a0}px)` }, { transform: `translateX(${a1}px)` }];
+    const anims = [old.animate(fromTo(0, -sl.dir * W), opt), view.animate(fromTo(sl.dir * W, 0), opt)];
+    const ann = this.ann;
+    if (ann?.hint && ann.layer && !ann.layer.hidden) {
+      anims.push(ann.hint.animate(fromTo(sl.dir * W, 0), opt));
+      ann.layer.style.clipPath = this.stage.style.clipPath;
+      if (ann.nudgers && !ann.nudgers.hidden) anims.push(ann.nudgers.animate(fromTo(sl.dir * W, 0), opt));
     }
     return new Promise(resolve => {
       this._slide = { anims, old, view, resolve };

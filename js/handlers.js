@@ -1,12 +1,13 @@
 // Scrollers (page handlers): a record says how a turn moves the music.
 //
-//   { id, name, desc, kind, n, smooth, ms }
+//   { id, name, desc, kind, n, axis, smooth, ms }
 //     id      short stable key (what a setting remembers)
 //     name    shown in menus
 //     desc    one sentence about how it behaves (at most DESC_MAX characters)
 //     kind    'turns': a turn moves n staves out of the way   |   'leaves': a turn moves everything except the n staves it leaves behind
 //     n       how many staves (kind 'turns' also allows 'all'); how many are on screen is not part of a scroller: the default (Settings > Music >
 //             Opening) and each piece's own zoom decide that
+//     axis    'v' (the default, also when missing): the music slides up and down   |   'h': whole screens slide in from the side
 //     smooth  true: slide; false: jump
 //     ms      milliseconds each staff takes to slide in
 (function () {
